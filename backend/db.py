@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS report_damaged (
 );
 
 CREATE INDEX IF NOT EXISTS idx_reports_state ON reports(state);
+CREATE INDEX IF NOT EXISTS idx_reports_state_lower ON reports(LOWER(state));
 CREATE INDEX IF NOT EXISTS idx_reports_event_type ON reports(event_type);
 CREATE INDEX IF NOT EXISTS idx_reports_date ON reports(date);
 CREATE INDEX IF NOT EXISTS idx_reports_damage ON reports(property_damage_usd);
@@ -399,6 +400,7 @@ def init_db(
     conn = get_connection(db_path)
     try:
         if not force_rebuild and _has_incremental_schema(conn):
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_reports_state_lower ON reports(LOWER(state))")
             try:
                 row = conn.execute(
                     "SELECT value FROM meta WHERE key = 'source_fingerprint'"
@@ -424,9 +426,6 @@ def init_db(
 
         extracted_by_id = _load_records_jsonl(jsonl_path)
 
-        with csv_path.open("r", encoding="utf-8", newline="") as f:
-            csv_rows = list(csv.DictReader(f))
-
         existing_hashes: dict[str, str] = (
             {}
             if needs_full_init
@@ -443,8 +442,9 @@ def init_db(
         prev_metrics_sig = prev_metrics_sig_row["value"] if prev_metrics_sig_row else None
 
         csv_ids: set[str] = set()
-        with conn:
-            for row in csv_rows:
+        with conn, csv_path.open("r", encoding="utf-8", newline="") as f:
+            # Stream CSV rows inside a single transaction: O(1) CSV RAM, 1 disk commit
+            for row in csv.DictReader(f):
                 rid = row["id"]
                 csv_ids.add(rid)
                 rec = extracted_by_id.get(rid)

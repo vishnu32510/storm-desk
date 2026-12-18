@@ -16,6 +16,7 @@ Features:
 from __future__ import annotations
 
 import argparse
+import csv
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -23,6 +24,7 @@ import os
 import re
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -235,6 +237,102 @@ class LLMClient:
         return data["message"]["content"]
 
 
+def _load_existing_ids(jsonl_path: Path) -> set[str]:
+    """Stream records.jsonl line-by-line and collect only already-extracted IDs."""
+    ids: set[str] = set()
+    if not jsonl_path.exists():
+        return ids
+    with jsonl_path.open("r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                raw = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            rid = raw.get("id")
+            if isinstance(rid, str) and rid:
+                ids.add(rid)
+    return ids
+
+
+def _count_csv_targets(
+    csv_path: Path,
+    skip_ids: set[str],
+    only_ids: set[str] | None,
+    limit: int | None,
+) -> tuple[int, int]:
+    """Stream CSV once to count `(total_csv_rows, pending_rows)` in O(1) RAM."""
+    total_rows = 0
+    pending = 0
+    with csv_path.open("r", encoding="utf-8", newline="") as f:
+        for row in csv.DictReader(f):
+            total_rows += 1
+            rid = row["id"]
+            if only_ids is not None:
+                if rid in only_ids:
+                    pending += 1
+            elif rid not in skip_ids:
+                pending += 1
+    if limit is not None:
+        pending = min(pending, limit)
+    return total_rows, pending
+
+
+def _iter_csv_batches(
+    csv_path: Path,
+    skip_ids: set[str],
+    batch_size: int,
+    only_ids: set[str] | None = None,
+    limit: int | None = None,
+) -> Iterator[list[dict[str, str]]]:
+    """Lazily stream CSV rows into bounded O(batch_size) batches without loading the full CSV."""
+    batch: list[dict[str, str]] = []
+    yielded = 0
+    with csv_path.open("r", encoding="utf-8", newline="") as f:
+        for row in csv.DictReader(f):
+            rid = row["id"]
+            if only_ids is not None:
+                if rid not in only_ids:
+                    continue
+            elif rid in skip_ids:
+                continue
+            batch.append(row)
+            yielded += 1
+            if len(batch) >= batch_size:
+                yield batch
+                batch = []
+            if limit is not None and yielded >= limit:
+                break
+    if batch:
+        yield batch
+
+
+def _compact_jsonl_dedup(jsonl_path: Path) -> int:
+    """Single-pass atomic deduplication (last-seen ID wins) used when --ids re-extracts existing rows."""
+    if not jsonl_path.exists():
+        return 0
+    latest_lines: dict[str, str] = {}
+    with jsonl_path.open("r", encoding="utf-8") as f:
+        for line in f:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                rid = json.loads(stripped).get("id")
+            except json.JSONDecodeError:
+                continue
+            if isinstance(rid, str) and rid:
+                latest_lines[rid] = stripped
+    tmp_path = jsonl_path.with_suffix(".jsonl.tmp")
+    with tmp_path.open("w", encoding="utf-8") as f:
+        for rid in sorted(latest_lines):
+            f.write(latest_lines[rid] + "\n")
+    tmp_path.replace(jsonl_path)
+    return len(latest_lines)
+
+
 def _load_existing_valid_records(jsonl_path: Path, reports: dict[str, dict[str, str]]) -> dict[str, StormRecord]:
     """Load already-valid records from records.jsonl so runs can resume cleanly."""
     existing: dict[str, StormRecord] = {}
@@ -309,36 +407,29 @@ def extract_all(
     limit: int | None = None,
     metrics_path: Path | None = Path("data/metrics/extraction_runs.jsonl"),
 ) -> tuple[int, list[str]]:
-    """Run batched extraction + strict validation + error-feedback retry across storm_reports.csv."""
-    reports = load_reports_csv(csv_path)
-    ordered_ids = list(reports.keys())
-    valid_records = _load_existing_valid_records(out_path, reports)
-
-    if only_ids:
-        target_ids = [rid for rid in ordered_ids if rid in set(only_ids)]
-    else:
-        target_ids = [rid for rid in ordered_ids if rid not in valid_records]
-
-    if limit is not None:
-        target_ids = target_ids[:limit]
+    """Run streaming batched extraction + strict validation + error-feedback retry over a CSV."""
+    existing_ids = _load_existing_ids(out_path)
+    only_id_set = set(only_ids) if only_ids else None
+    total_csv_rows, pending_count = _count_csv_targets(csv_path, existing_ids, only_id_set, limit)
 
     llm = LLMClient(provider=provider, model=model)
     print(
-        f"Loaded {len(ordered_ids)} reports | Already valid: {len(valid_records)} | "
-        f"To process: {len(target_ids)} | Provider: {provider} | Model: {llm.model}"
+        f"Streaming {total_csv_rows} CSV reports | Already in JSONL: {len(existing_ids)} | "
+        f"To process: {pending_count} | Provider: {provider} | Model: {llm.model}"
     )
-    if not target_ids:
+    if pending_count == 0:
         llm.close()
         print("Nothing to extract — all target reports already have valid records.")
-        return len(valid_records), []
+        return len(existing_ids), []
 
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     prompt_sha256 = hashlib.sha256(SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:12]
     run_start = time.perf_counter()
-    total_batches = (len(target_ids) + batch_size - 1) // batch_size
+    total_batches = (pending_count + batch_size - 1) // batch_size
     failed_ids: list[str] = []
     failed_errors: dict[str, list[str]] = {}
     total_retries = 0
+    processed_count = 0
     batch_durations: list[float] = []
     run_usage: dict[str, int] = {
         "prompt_tokens": 0,
@@ -349,10 +440,13 @@ def extract_all(
 
     any_written = False
     try:
-        for start in range(0, len(target_ids), batch_size):
-            batch_index = start // batch_size + 1
-            chunk_ids = target_ids[start : start + batch_size]
-            chunk_rows = [reports[rid] for rid in chunk_ids]
+        for batch_index, chunk_rows in enumerate(
+            _iter_csv_batches(csv_path, existing_ids, batch_size, only_id_set, limit),
+            start=1,
+        ):
+            chunk_ids = [r["id"] for r in chunk_rows]
+            chunk_by_id = {r["id"]: r for r in chunk_rows}
+            processed_count += len(chunk_rows)
             print(
                 f"\nBatch {batch_index}/{total_batches}: "
                 f"{chunk_ids[0]}..{chunk_ids[-1]} ({len(chunk_ids)} reports)"
@@ -391,7 +485,7 @@ def extract_all(
             llm_duration_s = round(time.perf_counter() - llm_start, 3)
 
             for rid in chunk_ids:
-                row = reports[rid]
+                row = chunk_by_id[rid]
                 candidate = raw_by_id.get(rid)
                 if candidate is None:
                     errors = [f"Report {rid} was missing from batch output."]
@@ -403,7 +497,7 @@ def extract_all(
                     errors = res.errors
                     last_candidate = candidate
                     if res.valid and res.record is not None:
-                        valid_records[rid] = res.record
+                        existing_ids.add(rid)
                         batch_new_records.append(res.record)
                         batch_valid += 1
                         batch_warnings += len(res.warnings)
@@ -457,7 +551,7 @@ def extract_all(
                     res = validate_record(retry_cand, raw_text=row["text"], expected_id=rid)
                     last_candidate = retry_cand
                     if res.valid and res.record is not None:
-                        valid_records[rid] = res.record
+                        existing_ids.add(rid)
                         batch_new_records.append(res.record)
                         result_valid = True
                         batch_valid += 1
@@ -530,18 +624,18 @@ def extract_all(
                 f"{batch_retries} retries | {batch_usage['total_tokens']} tokens)"
             )
 
-            if delay_seconds > 0 and start + batch_size < len(target_ids):
+            if delay_seconds > 0 and batch_index < total_batches:
                 time.sleep(delay_seconds)
     finally:
-        # Single atomic O(N) compaction & canonical ID sort at end of run (even on Ctrl+C)
-        if any_written and valid_records:
-            _write_records_sorted(out_path, valid_records, ordered_ids)
+        # Compact/deduplicate only when --ids re-extracted existing rows
+        if any_written and only_id_set is not None:
+            _compact_jsonl_dedup(out_path)
         llm.close()
 
     total_duration_s = round(time.perf_counter() - run_start, 3)
     avg_batch_s = round(sum(batch_durations) / len(batch_durations), 3) if batch_durations else 0.0
-    avg_per_report_s = round(total_duration_s / len(target_ids), 3) if target_ids else 0.0
-    rows_per_sec = round(len(target_ids) / max(total_duration_s, 0.001), 3) if target_ids else 0.0
+    avg_per_report_s = round(total_duration_s / processed_count, 3) if processed_count else 0.0
+    rows_per_sec = round(processed_count / max(total_duration_s, 0.001), 3) if processed_count else 0.0
     _append_metrics_log(
         metrics_path,
         {
@@ -550,8 +644,8 @@ def extract_all(
             "provider": provider,
             "model": llm.model,
             "prompt_sha256": prompt_sha256,
-            "processed_reports": len(target_ids),
-            "total_valid_in_jsonl": len(valid_records),
+            "processed_reports": processed_count,
+            "total_valid_in_jsonl": len(existing_ids),
             "failed_ids": failed_ids,
             "failed_errors": failed_errors,
             "total_retries": total_retries,
@@ -566,14 +660,14 @@ def extract_all(
 
     print(
         f"\nDone in {total_duration_s:.2f}s ({avg_batch_s:.2f}s/batch, {avg_per_report_s:.2f}s/report) | "
-        f"Valid saved: {len(valid_records)}/{len(ordered_ids)} | Failed: {len(failed_ids)} | "
+        f"Valid saved: {len(existing_ids)}/{total_csv_rows} | Failed: {len(failed_ids)} | "
         f"Retries: {total_retries} | Tokens: {run_usage['total_tokens']:,}"
     )
     if metrics_path is not None:
         print(f"Batch timing & token telemetry appended to: {metrics_path}")
     if failed_ids:
         print(f"Failed IDs (re-run with --ids {' '.join(failed_ids)}): {failed_ids}", file=sys.stderr)
-    return len(valid_records), failed_ids
+    return len(existing_ids), failed_ids
 
 
 def main(argv: list[str] | None = None) -> int:
