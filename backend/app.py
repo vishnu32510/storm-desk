@@ -36,10 +36,12 @@ from backend.qa.adk_agent import StormDeskADKService
 load_dotenv()
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-CSV_PATH = Path(os.getenv("STORM_CSV_PATH", PROJECT_ROOT / "storm_reports.csv"))
-JSONL_PATH = Path(os.getenv("STORM_JSONL_PATH", PROJECT_ROOT / "records.jsonl"))
-METRICS_PATH = Path(os.getenv("STORM_METRICS_PATH", PROJECT_ROOT / "extraction_runs.jsonl"))
-DB_PATH = Path(os.getenv("STORM_DB_PATH", PROJECT_ROOT / "storm_desk.db"))
+CSV_PATH = Path(os.getenv("STORM_CSV_PATH", PROJECT_ROOT / "data/source/storm_reports.csv"))
+JSONL_PATH = Path(os.getenv("STORM_JSONL_PATH", PROJECT_ROOT / "data/out/records.jsonl"))
+METRICS_PATH = Path(
+    os.getenv("STORM_METRICS_PATH", PROJECT_ROOT / "data/metrics/extraction_runs.jsonl")
+)
+DB_PATH = Path(os.getenv("STORM_DB_PATH", PROJECT_ROOT / "data/db/storm_desk.db"))
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 
 
@@ -118,30 +120,29 @@ def create_app(
 
     @app.post("/api/ask")
     async def ask(payload: AskRequest) -> dict[str, Any]:
-        if payload.engine == "adk":
-            try:
-                return await app.state.adk_service.ask(
-                    app.state.db_path,
-                    payload.question,
-                    session_id=payload.session_id,
-                )
-            except Exception as exc:
-                # Seamless fallback to deterministic planner if Gemini/ADK is unavailable
-                conn = get_connection(app.state.db_path)
-                try:
-                    fallback = answer_question(conn, payload.question)
-                finally:
-                    conn.close()
-                fallback["planner_used"] = f"{fallback['planner_used']} (ADK fallback)"
-                fallback["session_id"] = payload.session_id
-                fallback.setdefault("stats", {})["adk_fallback_reason"] = str(exc)[:200]
-                return fallback
-
-        conn = get_connection(app.state.db_path)
+        # Both engines share the exact same Google ADK SQL + FTS5 tools:
+        # - engine="adk"     -> multi-turn conversational session memory
+        # - engine="planner" -> stateless single-query execution (no session memory)
+        # If no Gemini API key is configured (or ADK errors), both fall back cleanly
+        # to the offline deterministic heuristic planner.
+        stateless = payload.engine == "planner"
         try:
-            return answer_question(conn, payload.question)
-        finally:
-            conn.close()
+            return await app.state.adk_service.ask(
+                app.state.db_path,
+                payload.question,
+                session_id=None if stateless else payload.session_id,
+                stateless=stateless,
+            )
+        except Exception as exc:
+            conn = get_connection(app.state.db_path)
+            try:
+                fallback = answer_question(conn, payload.question, use_llm=False)
+            finally:
+                conn.close()
+            fallback["planner_used"] = f"{fallback['planner_used']} (offline fallback)"
+            fallback["session_id"] = None if stateless else payload.session_id
+            fallback.setdefault("stats", {})["adk_fallback_reason"] = str(exc)[:200]
+            return fallback
 
     @app.delete("/api/sessions/{session_id}")
     async def clear_session(session_id: str) -> dict[str, Any]:
@@ -152,7 +153,7 @@ def create_app(
     def list_reports(
         state: str | None = Query(default=None),
         event_type: str | None = Query(default=None),
-        limit: int = Query(default=300, ge=1, le=500),
+        limit: int = Query(default=500, ge=1, le=5000),
     ) -> dict[str, Any]:
         clauses: list[str] = []
         params: list[Any] = []

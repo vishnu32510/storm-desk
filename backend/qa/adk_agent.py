@@ -204,9 +204,16 @@ class StormDeskADKService:
         db_path: Path,
         question: str,
         session_id: str | None = None,
+        stateless: bool = False,
     ) -> dict[str, Any]:
         q = question.strip()
-        sid = (session_id or "").strip() or f"chat-{uuid.uuid4().hex[:12]}"
+        sid = (
+            f"oneshot-{uuid.uuid4().hex[:12]}"
+            if stateless
+            else ((session_id or "").strip() or f"chat-{uuid.uuid4().hex[:12]}")
+        )
+        public_sid = None if stateless else sid
+        engine_tag = "adk:single-query" if stateless else "adk:chat"
 
         if not q:
             return AskResponse(
@@ -215,7 +222,7 @@ class StormDeskADKService:
                 mode="unanswerable",
                 not_in_data=True,
                 planner_used="guardrail",
-                session_id=sid,
+                session_id=public_sid,
             ).model_dump(mode="json")
 
         for pattern, reason in _UNANSWERABLE_PATTERNS:
@@ -225,8 +232,8 @@ class StormDeskADKService:
                     answer=f"Not in the data. {reason}",
                     mode="unanswerable",
                     not_in_data=True,
-                    planner_used=f"adk:guardrail ({self.model})",
-                    session_id=sid,
+                    planner_used=f"{engine_tag}:guardrail ({self.model})",
+                    session_id=public_sid,
                 ).model_dump(mode="json")
 
         if not (os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("GOOGLE_API_KEY", "").strip()):
@@ -259,6 +266,8 @@ class StormDeskADKService:
                         final_text = "\n".join(text_parts).strip()
         finally:
             _turn_ctx_var.reset(token)
+            if stateless:
+                await self.delete_session(sid)
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
 
@@ -294,8 +303,9 @@ class StormDeskADKService:
 
         trace_payload = {
             "engine": "adk",
+            "stateless": stateless,
             "model": self.model,
-            "session_id": sid,
+            "session_id": public_sid,
             "elapsed_ms": elapsed_ms,
             "cited_field": cited_field,
             "tool_calls": turn_ctx.tool_calls,
@@ -306,8 +316,8 @@ class StormDeskADKService:
             answer=final_text,
             mode=mode,
             not_in_data=is_not_in_data,
-            planner_used=f"adk:google-adk ({self.model})",
-            session_id=sid,
+            planner_used=f"{engine_tag} ({self.model})",
+            session_id=public_sid,
             query_plan=trace_payload,
             sources=citations,
             reports=serialized,

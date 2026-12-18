@@ -417,8 +417,18 @@ def validate_jsonl_file(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Validate Storm Desk records.jsonl against storm_reports.csv")
-    parser.add_argument("--csv", type=Path, default=Path("storm_reports.csv"), help="Path to storm_reports.csv")
-    parser.add_argument("--jsonl", type=Path, default=Path("records.jsonl"), help="Path to records.jsonl")
+    parser.add_argument(
+        "--csv",
+        type=Path,
+        default=Path("data/source/storm_reports.csv"),
+        help="Path to input storm reports CSV",
+    )
+    parser.add_argument(
+        "--jsonl",
+        type=Path,
+        default=Path("data/out/records.jsonl"),
+        help="Path to extracted records JSONL",
+    )
     parser.add_argument("--show-warnings", action="store_true", help="Print all soft audit warnings")
     args = parser.parse_args(argv)
 

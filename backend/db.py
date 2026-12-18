@@ -8,6 +8,7 @@ Blank coordinates are strictly stored as SQL NULL so pins are never plotted at (
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import sqlite3
 from pathlib import Path
@@ -59,7 +60,8 @@ CREATE TABLE IF NOT EXISTS reports (
     tornado_rating_quote TEXT,
     tornado_rating_num INTEGER,
     damaged_json TEXT NOT NULL DEFAULT '[]',
-    summary TEXT
+    summary TEXT,
+    row_sha256 TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS report_damaged (
@@ -187,9 +189,195 @@ def _load_records_jsonl(jsonl_path: Path) -> dict[str, StormRecord]:
 
 
 def get_connection(db_path: Path) -> sqlite3.Connection:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path), check_same_thread=False)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def _compute_row_sha256(csv_row: dict[str, str], rec: StormRecord | None) -> str:
+    payload = {
+        "csv": {
+            "id": csv_row.get("id", ""),
+            "state": csv_row.get("state", ""),
+            "county": csv_row.get("county", ""),
+            "date": csv_row.get("date", ""),
+            "time": csv_row.get("time", ""),
+            "lat": csv_row.get("lat", ""),
+            "lon": csv_row.get("lon", ""),
+            "text": csv_row.get("text", ""),
+        },
+        "rec": rec.model_dump(mode="json") if rec is not None else None,
+    }
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def _has_incremental_schema(conn: sqlite3.Connection) -> bool:
+    try:
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(reports)").fetchall()}
+        return "row_sha256" in cols
+    except sqlite3.OperationalError:
+        return False
+
+
+def _upsert_report_row(
+    conn: sqlite3.Connection,
+    row: dict[str, str],
+    rec: StormRecord | None,
+    row_hash: str,
+) -> None:
+    rid = row["id"]
+    lat = _parse_coord(row.get("lat"))
+    lon = _parse_coord(row.get("lon"))
+
+    if rec is not None:
+        ef_val = rec.tornado_rating.value
+        ef_num = EF_TO_NUM.get(ef_val) if ef_val else None
+        damaged_list = [{"value": item.value, "quote": item.quote} for item in rec.damaged]
+        conn.execute(
+            """
+            INSERT INTO reports (
+                id, state, county, date, time, lat, lon, raw_text,
+                has_extracted,
+                event_type, event_type_quote,
+                deaths, deaths_quote,
+                injuries, injuries_quote,
+                property_damage_usd, property_damage_usd_quote,
+                hail_size_in, hail_size_in_quote,
+                wind_speed_mph, wind_speed_mph_quote,
+                tornado_rating, tornado_rating_quote, tornado_rating_num,
+                damaged_json, summary, row_sha256
+            ) VALUES (
+                ?, ?, ?, ?, ?, ?, ?, ?,
+                1,
+                ?, ?,
+                ?, ?,
+                ?, ?,
+                ?, ?,
+                ?, ?,
+                ?, ?,
+                ?, ?, ?,
+                ?, ?, ?
+            )
+            ON CONFLICT(id) DO UPDATE SET
+                state = excluded.state,
+                county = excluded.county,
+                date = excluded.date,
+                time = excluded.time,
+                lat = excluded.lat,
+                lon = excluded.lon,
+                raw_text = excluded.raw_text,
+                has_extracted = excluded.has_extracted,
+                event_type = excluded.event_type,
+                event_type_quote = excluded.event_type_quote,
+                deaths = excluded.deaths,
+                deaths_quote = excluded.deaths_quote,
+                injuries = excluded.injuries,
+                injuries_quote = excluded.injuries_quote,
+                property_damage_usd = excluded.property_damage_usd,
+                property_damage_usd_quote = excluded.property_damage_usd_quote,
+                hail_size_in = excluded.hail_size_in,
+                hail_size_in_quote = excluded.hail_size_in_quote,
+                wind_speed_mph = excluded.wind_speed_mph,
+                wind_speed_mph_quote = excluded.wind_speed_mph_quote,
+                tornado_rating = excluded.tornado_rating,
+                tornado_rating_quote = excluded.tornado_rating_quote,
+                tornado_rating_num = excluded.tornado_rating_num,
+                damaged_json = excluded.damaged_json,
+                summary = excluded.summary,
+                row_sha256 = excluded.row_sha256
+            """,
+            (
+                rid,
+                row["state"],
+                row["county"],
+                row["date"],
+                row["time"],
+                lat,
+                lon,
+                row["text"],
+                rec.event_type.value,
+                rec.event_type.quote,
+                rec.deaths.value,
+                rec.deaths.quote,
+                rec.injuries.value,
+                rec.injuries.quote,
+                rec.property_damage_usd.value,
+                rec.property_damage_usd.quote,
+                rec.hail_size_in.value,
+                rec.hail_size_in.quote,
+                rec.wind_speed_mph.value,
+                rec.wind_speed_mph.quote,
+                ef_val,
+                rec.tornado_rating.quote,
+                ef_num,
+                json.dumps(damaged_list, ensure_ascii=False),
+                rec.summary,
+                row_hash,
+            ),
+        )
+        conn.execute("DELETE FROM report_damaged WHERE report_id = ?", (rid,))
+        for item in rec.damaged:
+            conn.execute(
+                "INSERT INTO report_damaged (report_id, category, quote) VALUES (?, ?, ?)",
+                (rid, item.value, item.quote),
+            )
+        summary_for_fts = rec.summary
+    else:
+        conn.execute(
+            """
+            INSERT INTO reports (
+                id, state, county, date, time, lat, lon, raw_text, has_extracted, row_sha256
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                state = excluded.state,
+                county = excluded.county,
+                date = excluded.date,
+                time = excluded.time,
+                lat = excluded.lat,
+                lon = excluded.lon,
+                raw_text = excluded.raw_text,
+                has_extracted = 0,
+                event_type = NULL,
+                event_type_quote = NULL,
+                deaths = NULL,
+                deaths_quote = NULL,
+                injuries = NULL,
+                injuries_quote = NULL,
+                property_damage_usd = NULL,
+                property_damage_usd_quote = NULL,
+                hail_size_in = NULL,
+                hail_size_in_quote = NULL,
+                wind_speed_mph = NULL,
+                wind_speed_mph_quote = NULL,
+                tornado_rating = NULL,
+                tornado_rating_quote = NULL,
+                tornado_rating_num = NULL,
+                damaged_json = '[]',
+                summary = NULL,
+                row_sha256 = excluded.row_sha256
+            """,
+            (
+                rid,
+                row["state"],
+                row["county"],
+                row["date"],
+                row["time"],
+                lat,
+                lon,
+                row["text"],
+                row_hash,
+            ),
+        )
+        conn.execute("DELETE FROM report_damaged WHERE report_id = ?", (rid,))
+        summary_for_fts = ""
+
+    conn.execute("DELETE FROM reports_fts WHERE id = ?", (rid,))
+    conn.execute(
+        "INSERT INTO reports_fts (id, state, county, raw_text, summary) VALUES (?, ?, ?, ?, ?)",
+        (rid, row["state"], row["county"], row["text"], summary_for_fts),
+    )
 
 
 def init_db(
@@ -199,15 +387,18 @@ def init_db(
     force_rebuild: bool = False,
     metrics_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Build or refresh SQLite + FTS5 from storm_reports.csv, records.jsonl, and extraction_runs.jsonl."""
+    """Build or incrementally sync SQLite + FTS5 from CSV, records JSONL, and metrics JSONL."""
     if not csv_path.exists():
         raise FileNotFoundError(f"Missing required CSV dataset: {csv_path}")
 
-    resolved_metrics = metrics_path if metrics_path is not None else jsonl_path.parent / "extraction_runs.jsonl"
+    resolved_metrics = (
+        metrics_path if metrics_path is not None else jsonl_path.parent / "extraction_runs.jsonl"
+    )
     fingerprint = _source_fingerprint(csv_path, jsonl_path, resolved_metrics)
+    metrics_sig = _file_sig(resolved_metrics)
     conn = get_connection(db_path)
     try:
-        if not force_rebuild:
+        if not force_rebuild and _has_incremental_schema(conn):
             try:
                 row = conn.execute(
                     "SELECT value FROM meta WHERE key = 'source_fingerprint'"
@@ -217,127 +408,71 @@ def init_db(
             except sqlite3.OperationalError:
                 pass
 
-        # Rebuild cleanly so deletions/edits in records.jsonl or extraction_runs.jsonl stay in sync
-        conn.executescript(
-            """
-            DROP TABLE IF EXISTS report_damaged;
-            DROP TABLE IF EXISTS reports_fts;
-            DROP TABLE IF EXISTS reports;
-            DROP TABLE IF EXISTS extraction_batches;
-            DROP TABLE IF EXISTS extraction_runs;
-            DROP TABLE IF EXISTS meta;
-            """
-        )
-        conn.executescript(SCHEMA_SQL)
+        needs_full_init = force_rebuild or not _has_incremental_schema(conn)
+        if needs_full_init:
+            conn.executescript(
+                """
+                DROP TABLE IF EXISTS report_damaged;
+                DROP TABLE IF EXISTS reports_fts;
+                DROP TABLE IF EXISTS reports;
+                DROP TABLE IF EXISTS extraction_batches;
+                DROP TABLE IF EXISTS extraction_runs;
+                DROP TABLE IF EXISTS meta;
+                """
+            )
+            conn.executescript(SCHEMA_SQL)
 
         extracted_by_id = _load_records_jsonl(jsonl_path)
 
         with csv_path.open("r", encoding="utf-8", newline="") as f:
             csv_rows = list(csv.DictReader(f))
 
+        existing_hashes: dict[str, str] = (
+            {}
+            if needs_full_init
+            else {
+                r["id"]: r["row_sha256"]
+                for r in conn.execute("SELECT id, row_sha256 FROM reports").fetchall()
+            }
+        )
+        prev_metrics_sig_row = (
+            None
+            if needs_full_init
+            else conn.execute("SELECT value FROM meta WHERE key = 'metrics_sig'").fetchone()
+        )
+        prev_metrics_sig = prev_metrics_sig_row["value"] if prev_metrics_sig_row else None
+
+        csv_ids: set[str] = set()
         with conn:
             for row in csv_rows:
                 rid = row["id"]
-                lat = _parse_coord(row.get("lat"))
-                lon = _parse_coord(row.get("lon"))
+                csv_ids.add(rid)
                 rec = extracted_by_id.get(rid)
+                row_hash = _compute_row_sha256(row, rec)
+                # O(Delta) sync: skip unchanged rows completely
+                if existing_hashes.get(rid) == row_hash:
+                    continue
+                _upsert_report_row(conn, row, rec, row_hash)
 
-                if rec is not None:
-                    ef_val = rec.tornado_rating.value
-                    ef_num = EF_TO_NUM.get(ef_val) if ef_val else None
-                    damaged_list = [
-                        {"value": item.value, "quote": item.quote} for item in rec.damaged
-                    ]
-                    conn.execute(
-                        """
-                        INSERT INTO reports (
-                            id, state, county, date, time, lat, lon, raw_text,
-                            has_extracted,
-                            event_type, event_type_quote,
-                            deaths, deaths_quote,
-                            injuries, injuries_quote,
-                            property_damage_usd, property_damage_usd_quote,
-                            hail_size_in, hail_size_in_quote,
-                            wind_speed_mph, wind_speed_mph_quote,
-                            tornado_rating, tornado_rating_quote, tornado_rating_num,
-                            damaged_json, summary
-                        ) VALUES (
-                            ?, ?, ?, ?, ?, ?, ?, ?,
-                            1,
-                            ?, ?,
-                            ?, ?,
-                            ?, ?,
-                            ?, ?,
-                            ?, ?,
-                            ?, ?,
-                            ?, ?, ?,
-                            ?, ?
-                        )
-                        """,
-                        (
-                            rid,
-                            row["state"],
-                            row["county"],
-                            row["date"],
-                            row["time"],
-                            lat,
-                            lon,
-                            row["text"],
-                            rec.event_type.value,
-                            rec.event_type.quote,
-                            rec.deaths.value,
-                            rec.deaths.quote,
-                            rec.injuries.value,
-                            rec.injuries.quote,
-                            rec.property_damage_usd.value,
-                            rec.property_damage_usd.quote,
-                            rec.hail_size_in.value,
-                            rec.hail_size_in.quote,
-                            rec.wind_speed_mph.value,
-                            rec.wind_speed_mph.quote,
-                            ef_val,
-                            rec.tornado_rating.quote,
-                            ef_num,
-                            json.dumps(damaged_list, ensure_ascii=False),
-                            rec.summary,
-                        ),
-                    )
-                    for item in rec.damaged:
-                        conn.execute(
-                            "INSERT INTO report_damaged (report_id, category, quote) VALUES (?, ?, ?)",
-                            (rid, item.value, item.quote),
-                        )
-                    summary_for_fts = rec.summary
-                else:
-                    conn.execute(
-                        """
-                        INSERT INTO reports (
-                            id, state, county, date, time, lat, lon, raw_text, has_extracted
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
-                        """,
-                        (
-                            rid,
-                            row["state"],
-                            row["county"],
-                            row["date"],
-                            row["time"],
-                            lat,
-                            lon,
-                            row["text"],
-                        ),
-                    )
-                    summary_for_fts = ""
+            # Remove rows deleted from the source CSV
+            stale_ids = set(existing_hashes.keys()) - csv_ids
+            for stale_id in stale_ids:
+                conn.execute("DELETE FROM reports WHERE id = ?", (stale_id,))
+                conn.execute("DELETE FROM reports_fts WHERE id = ?", (stale_id,))
 
-                conn.execute(
-                    "INSERT INTO reports_fts (id, state, county, raw_text, summary) VALUES (?, ?, ?, ?, ?)",
-                    (rid, row["state"], row["county"], row["text"], summary_for_fts),
-                )
-
-            _ingest_metrics_jsonl(conn, resolved_metrics)
+            # Refresh metrics tables only when extraction_runs.jsonl changed
+            if needs_full_init or prev_metrics_sig != metrics_sig:
+                conn.execute("DELETE FROM extraction_batches")
+                conn.execute("DELETE FROM extraction_runs")
+                _ingest_metrics_jsonl(conn, resolved_metrics)
 
             conn.execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('source_fingerprint', ?)",
                 (fingerprint,),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('metrics_sig', ?)",
+                (metrics_sig,),
             )
 
         return get_db_stats(conn)

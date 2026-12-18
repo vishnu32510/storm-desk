@@ -142,7 +142,7 @@ def test_summary_word_limit_enforced() -> None:
 
 
 def test_replacement_char_preserved_verbatim() -> None:
-    csv_path = Path(__file__).resolve().parent.parent / "storm_reports.csv"
+    csv_path = Path(__file__).resolve().parent.parent / "data/source/storm_reports.csv"
     reports = load_reports_csv(csv_path)
     raw = reports["SD-0091"]["text"]
     assert "\ufffd" in raw

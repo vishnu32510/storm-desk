@@ -35,6 +35,7 @@ export function AnswerCard({
   const hiddenCount = Math.max(0, response.sources.length - INITIAL_SOURCES);
 
   const isAdk = response.query_plan?.engine === "adk";
+  const isStatelessAdk = isAdk && response.query_plan?.stateless === true;
   const adkToolCalls = isAdk
     ? ((response.query_plan?.tool_calls as AdkToolCall[] | undefined) ?? [])
     : [];
@@ -45,23 +46,29 @@ export function AnswerCard({
         cls: "bg-amber-100 text-amber-900 border-amber-200",
         Icon: AlertTriangle,
       }
-    : isAdk
+    : isStatelessAdk
       ? {
-          label: "ADK SQL Agent",
-          cls: "bg-indigo-100 text-indigo-900 border-indigo-200",
+          label: "Single Query (SQL + FTS5)",
+          cls: "bg-emerald-100 text-emerald-900 border-emerald-200",
           Icon: Bot,
         }
-      : response.mode === "analytical"
+      : isAdk
         ? {
-            label: "Deterministic Calculation",
-            cls: "bg-emerald-100 text-emerald-900 border-emerald-200",
-            Icon: Calculator,
+            label: "ADK SQL Agent",
+            cls: "bg-indigo-100 text-indigo-900 border-indigo-200",
+            Icon: Bot,
           }
-        : {
-            label: "Full-Text Search",
-            cls: "bg-blue-100 text-blue-900 border-blue-200",
-            Icon: FileSearch,
-          };
+        : response.mode === "analytical"
+          ? {
+              label: "Deterministic Calculation",
+              cls: "bg-emerald-100 text-emerald-900 border-emerald-200",
+              Icon: Calculator,
+            }
+          : {
+              label: "Full-Text Search",
+              cls: "bg-blue-100 text-blue-900 border-blue-200",
+              Icon: FileSearch,
+            };
 
   const BadgeIcon = badge.Icon;
 

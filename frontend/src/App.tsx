@@ -329,10 +329,10 @@ export default function App() {
                       ? "bg-white text-slate-900 shadow-sm"
                       : "text-slate-600 hover:text-slate-900"
                     }`}
-                  title="Single-turn deterministic QueryPlan + SQLite/FTS5"
+                  title="Stateless single-query mode using the same read-only SQLite + FTS5 tools (no session memory; offline fallback if no API key)"
                 >
                   <Zap className="h-3.5 w-3.5" />
-                  Fast Planner
+                  Single Query
                 </button>
               </div>
             )}

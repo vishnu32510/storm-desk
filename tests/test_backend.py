@@ -13,7 +13,7 @@ from backend.db import get_connection, init_db
 from backend.qa_engine import answer_question
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-REAL_CSV = PROJECT_ROOT / "storm_reports.csv"
+REAL_CSV = PROJECT_ROOT / "data/source/storm_reports.csv"
 
 
 def _sample_records() -> list[dict]:
@@ -501,3 +501,88 @@ def test_adk_tools_and_session_endpoints(test_db: tuple[Path, Path]) -> None:
         cleared = client.delete("/api/sessions/test-session-1")
         assert cleared.status_code == 200
         assert cleared.json()["status"] == "cleared"
+
+        # Stateless single-query mode ("planner") shares the same guardrail + returns session_id=None
+        single = client.post(
+            "/api/ask",
+            json={
+                "question": "Which insurance carrier paid the most claims?",
+                "engine": "planner",
+            },
+        )
+        assert single.status_code == 200
+        s_body = single.json()
+        assert s_body["not_in_data"] is True
+        assert s_body["session_id"] is None
+
+
+def test_incremental_db_upsert_sync(tmp_path: Path) -> None:
+    """Verify init_db incrementally upserts changed/added rows and removes deleted rows."""
+    import csv as csv_mod
+
+    csv_path = tmp_path / "mini.csv"
+    jsonl_path = tmp_path / "mini_records.jsonl"
+    db_path = tmp_path / "mini.db"
+
+    fieldnames = ["id", "state", "county", "date", "time", "lat", "lon", "text"]
+    with csv_path.open("w", encoding="utf-8", newline="") as f:
+        w = csv_mod.DictWriter(f, fieldnames=fieldnames)
+        w.writeheader()
+        w.writerow({
+            "id": "SD-0001", "state": "Texas", "county": "Travis",
+            "date": "2025-05-01", "time": "12:00", "lat": "30.26", "lon": "-97.74",
+            "text": "Large hail reported in Austin.",
+        })
+        w.writerow({
+            "id": "SD-0002", "state": "Florida", "county": "Brevard",
+            "date": "2025-06-01", "time": "14:00", "lat": "", "lon": "",
+            "text": "Strong wind gusts downed trees.",
+        })
+    jsonl_path.write_text("", encoding="utf-8")
+
+    stats1 = init_db(csv_path, jsonl_path, db_path)
+    assert stats1["total_reports"] == 2
+    assert stats1["extracted_reports"] == 0
+
+    # Add an extracted record for SD-0001 and a 3rd CSV row SD-0003, while dropping SD-0002
+    with csv_path.open("w", encoding="utf-8", newline="") as f:
+        w = csv_mod.DictWriter(f, fieldnames=fieldnames)
+        w.writeheader()
+        w.writerow({
+            "id": "SD-0001", "state": "Texas", "county": "Travis",
+            "date": "2025-05-01", "time": "12:00", "lat": "30.26", "lon": "-97.74",
+            "text": "Large hail reported in Austin.",
+        })
+        w.writerow({
+            "id": "SD-0003", "state": "Ohio", "county": "Franklin",
+            "date": "2025-07-01", "time": "15:00", "lat": "39.96", "lon": "-83.00",
+            "text": "Flash flooding closed highways.",
+        })
+    rec1 = {
+        "id": "SD-0001",
+        "event_type": {"value": "Hail", "quote": "Large hail"},
+        "deaths": {"value": None, "quote": None},
+        "injuries": {"value": None, "quote": None},
+        "property_damage_usd": {"value": None, "quote": None},
+        "hail_size_in": {"value": None, "quote": None},
+        "wind_speed_mph": {"value": None, "quote": None},
+        "tornado_rating": {"value": None, "quote": None},
+        "damaged": [],
+        "summary": "Large hail was reported in Austin.",
+    }
+    jsonl_path.write_text(json.dumps(rec1) + "\n", encoding="utf-8")
+
+    stats2 = init_db(csv_path, jsonl_path, db_path)
+    assert stats2["total_reports"] == 2
+    assert stats2["extracted_reports"] == 1
+    conn = get_connection(db_path)
+    try:
+        ids = [r["id"] for r in conn.execute("SELECT id FROM reports ORDER BY id").fetchall()]
+        assert ids == ["SD-0001", "SD-0003"]
+        fts_hits = [
+            r["id"]
+            for r in conn.execute("SELECT id FROM reports_fts WHERE reports_fts MATCH 'highways'").fetchall()
+        ]
+        assert fts_hits == ["SD-0003"]
+    finally:
+        conn.close()

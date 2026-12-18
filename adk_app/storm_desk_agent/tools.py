@@ -24,12 +24,12 @@ from backend.qa.sql import build_fts_query
 from extraction.extract import _redact_secrets
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-DEFAULT_DB_PATH = Path(os.getenv("STORM_DB_PATH", PROJECT_ROOT / "storm_desk.db"))
+DEFAULT_DB_PATH = Path(os.getenv("STORM_DB_PATH", PROJECT_ROOT / "data/db/storm_desk.db"))
 
 MAX_SQL_ROWS_FOR_LLM = 50
-MAX_OBSERVED_IDS = 300
+MAX_OBSERVED_IDS = 1000
 MAX_SQL_VM_OPS = 250_000
-REPORT_ID_RE = re.compile(r"\bSD-\d{4}\b")
+REPORT_ID_RE = re.compile(r"\b[A-Z]{2,6}-\d{1,8}\b")
 
 _ALLOWED_SQLITE_ACTIONS: frozenset[int] = frozenset(
     action
@@ -85,10 +85,12 @@ def _get_or_default_ctx() -> TurnContext:
     db_path = Path(os.getenv("STORM_DB_PATH", DEFAULT_DB_PATH))
     if not db_path.exists():
         init_db(
-            csv_path=PROJECT_ROOT / "storm_reports.csv",
-            jsonl_path=PROJECT_ROOT / "records.jsonl",
+            csv_path=Path(os.getenv("STORM_CSV_PATH", PROJECT_ROOT / "data/source/storm_reports.csv")),
+            jsonl_path=Path(os.getenv("STORM_JSONL_PATH", PROJECT_ROOT / "data/out/records.jsonl")),
             db_path=db_path,
-            metrics_path=PROJECT_ROOT / "extraction_runs.jsonl",
+            metrics_path=Path(
+                os.getenv("STORM_METRICS_PATH", PROJECT_ROOT / "data/metrics/extraction_runs.jsonl")
+            ),
         )
     return TurnContext(db_path=db_path)
 

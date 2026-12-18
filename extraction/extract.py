@@ -257,12 +257,23 @@ def _load_existing_valid_records(jsonl_path: Path, reports: dict[str, dict[str, 
     return existing
 
 
+def _append_records(jsonl_path: Path, records: list[StormRecord]) -> None:
+    """Append newly validated records in O(b) time for crash-safe incremental checkpointing."""
+    if not records:
+        return
+    jsonl_path.parent.mkdir(parents=True, exist_ok=True)
+    with jsonl_path.open("a", encoding="utf-8") as f:
+        for rec in records:
+            f.write(json.dumps(rec.model_dump(mode="json"), ensure_ascii=False) + "\n")
+
+
 def _write_records_sorted(
     jsonl_path: Path,
     records_by_id: dict[str, StormRecord],
     ordered_ids: list[str],
 ) -> None:
-    """Atomically write records.jsonl in canonical CSV report ID order."""
+    """Atomically compact and sort records.jsonl in canonical CSV report ID order."""
+    jsonl_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = jsonl_path.with_suffix(".jsonl.tmp")
     with tmp_path.open("w", encoding="utf-8") as f:
         for rid in ordered_ids:
@@ -276,6 +287,7 @@ def _append_metrics_log(metrics_path: Path | None, entry: dict[str, Any]) -> Non
     """Append one structured telemetry JSON line (kept separate from records.jsonl)."""
     if metrics_path is None:
         return
+    metrics_path.parent.mkdir(parents=True, exist_ok=True)
     with metrics_path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
@@ -295,7 +307,7 @@ def extract_all(
     delay_seconds: float = 1.0,
     only_ids: list[str] | None = None,
     limit: int | None = None,
-    metrics_path: Path | None = Path("extraction_runs.jsonl"),
+    metrics_path: Path | None = Path("data/metrics/extraction_runs.jsonl"),
 ) -> tuple[int, list[str]]:
     """Run batched extraction + strict validation + error-feedback retry across storm_reports.csv."""
     reports = load_reports_csv(csv_path)
@@ -335,6 +347,7 @@ def extract_all(
         "total_tokens": 0,
     }
 
+    any_written = False
     try:
         for start in range(0, len(target_ids), batch_size):
             batch_index = start // batch_size + 1
@@ -354,6 +367,7 @@ def extract_all(
             }
             batch_retries = 0
             batch_valid = 0
+            batch_new_records: list[StormRecord] = []
             batch_failed: list[str] = []
             batch_warnings = 0
             batch_retry_details: list[dict[str, Any]] = []
@@ -390,6 +404,7 @@ def extract_all(
                     last_candidate = candidate
                     if res.valid and res.record is not None:
                         valid_records[rid] = res.record
+                        batch_new_records.append(res.record)
                         batch_valid += 1
                         batch_warnings += len(res.warnings)
                         warn_tag = f" ({len(res.warnings)} audit warnings)" if res.warnings else ""
@@ -443,6 +458,7 @@ def extract_all(
                     last_candidate = retry_cand
                     if res.valid and res.record is not None:
                         valid_records[rid] = res.record
+                        batch_new_records.append(res.record)
                         result_valid = True
                         batch_valid += 1
                         batch_warnings += len(res.warnings)
@@ -473,8 +489,10 @@ def extract_all(
                     failed_errors[rid] = list(errors)
                     print(f"  [FAILED] {rid}: {errors}", file=sys.stderr)
 
-            # Checkpoint after every batch so progress is never lost
-            _write_records_sorted(out_path, valid_records, ordered_ids)
+            # O(b) append-only checkpoint after every batch (avoids O(N^2/b) full rewrites)
+            if batch_new_records:
+                _append_records(out_path, batch_new_records)
+                any_written = True
 
             total_batch_duration_s = round(time.perf_counter() - batch_start, 3)
             batch_durations.append(total_batch_duration_s)
@@ -515,6 +533,9 @@ def extract_all(
             if delay_seconds > 0 and start + batch_size < len(target_ids):
                 time.sleep(delay_seconds)
     finally:
+        # Single atomic O(N) compaction & canonical ID sort at end of run (even on Ctrl+C)
+        if any_written and valid_records:
+            _write_records_sorted(out_path, valid_records, ordered_ids)
         llm.close()
 
     total_duration_s = round(time.perf_counter() - run_start, 3)
@@ -558,12 +579,12 @@ def extract_all(
 def main(argv: list[str] | None = None) -> int:
     load_dotenv()
     parser = argparse.ArgumentParser(description="Run batched free-tier LLM extraction for Storm Desk")
-    parser.add_argument("--csv", type=Path, default=Path("storm_reports.csv"))
-    parser.add_argument("--out", type=Path, default=Path("records.jsonl"))
+    parser.add_argument("--csv", type=Path, default=Path("data/source/storm_reports.csv"))
+    parser.add_argument("--out", type=Path, default=Path("data/out/records.jsonl"))
     parser.add_argument(
         "--metrics-log",
         type=Path,
-        default=Path("extraction_runs.jsonl"),
+        default=Path("data/metrics/extraction_runs.jsonl"),
         help="Separate JSONL telemetry log for batch timing, retries, and token usage",
     )
     parser.add_argument("--provider", default=os.getenv("LLM_PROVIDER", "gemini"), choices=["gemini", "groq", "ollama"])
