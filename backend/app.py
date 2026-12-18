@@ -11,6 +11,7 @@ Serves:
 
 from __future__ import annotations
 
+import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -36,6 +37,16 @@ from backend.qa.adk_agent import StormDeskADKService
 from backend.qa.direct_agent import answer_question_direct
 
 load_dotenv()
+
+logger = logging.getLogger("storm_desk")
+if not logger.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(
+        logging.Formatter("%(asctime)s | %(levelname)s | %(name)s | %(message)s", "%H:%M:%S")
+    )
+    logger.addHandler(_handler)
+logger.setLevel(logging.INFO)
+logger.propagate = False
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 CSV_PATH = Path(os.getenv("STORM_CSV_PATH", PROJECT_ROOT / "data/source/storm_reports.csv"))
@@ -134,6 +145,14 @@ def create_app(
         # - engine="planner" -> Native direct HTTP tool-calling loop (no ADK, no memory)
         # If no API key is configured (or provider errors), both fall back cleanly
         # to the offline deterministic heuristic planner.
+        logger.info(
+            "[ASK] engine=%s provider=%s model=%s session=%s q=%r",
+            payload.engine,
+            payload.provider or "default",
+            payload.model or "default",
+            payload.session_id if payload.engine == "adk" else "stateless",
+            payload.question[:100],
+        )
         try:
             if payload.engine == "adk":
                 return await app.state.adk_service.ask(
@@ -151,6 +170,13 @@ def create_app(
                 model=payload.model,
             )
         except Exception as exc:
+            logger.warning(
+                "[ASK][FALLBACK] engine=%s provider=%s model=%s err=%s",
+                payload.engine,
+                payload.provider or "default",
+                payload.model or "default",
+                str(exc)[:180],
+            )
             conn = get_connection(app.state.db_path)
             try:
                 fallback = answer_question(conn, payload.question, use_llm=False)

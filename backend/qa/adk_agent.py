@@ -10,6 +10,7 @@ same agent powers both:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import time
@@ -45,6 +46,7 @@ from backend.qa.sql import METRIC_COLUMN_MAP
 
 APP_NAME = "storm_desk"
 DEFAULT_USER_ID = "underwriter"
+logger = logging.getLogger("storm_desk.adk")
 
 __all__ = [
     "ADK_SYSTEM_INSTRUCTION",
@@ -259,6 +261,19 @@ class StormDeskADKService:
         runner = self._get_runner(active_provider, active_model)
         await self.ensure_session(sid)
 
+        endpoint_hint = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/{active_model}"
+            if active_provider == "gemini"
+            else ("https://api.groq.com/openai/v1/chat/completions" if active_provider == "groq" else "ollama:/v1/chat/completions")
+        )
+        logger.info(
+            "[ADK -> OUT] provider=%s model=%s endpoint=%s session=%s",
+            active_provider,
+            active_model,
+            endpoint_hint,
+            public_sid or "stateless",
+        )
+
         turn_ctx = _TurnContext(db_path=db_path)
         token = _turn_ctx_var.set(turn_ctx)
         t0 = time.perf_counter()
@@ -288,6 +303,13 @@ class StormDeskADKService:
                 await self.delete_session(sid)
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+        logger.info(
+            "[ADK <- DONE] provider=%s model=%s tool_calls=%d elapsed=%.1fms",
+            active_provider,
+            active_model,
+            len(turn_ctx.tool_calls),
+            elapsed_ms,
+        )
 
         if not final_text:
             final_text = (

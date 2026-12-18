@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import time
 import uuid
@@ -44,6 +45,7 @@ from backend.qa.adk_agent import _build_grounding_from_sqlite, _infer_cited_fiel
 from backend.qa.models import AskResponse, map_stats_from_rows
 
 MAX_TOOL_STEPS = 5
+logger = logging.getLogger("storm_desk.direct")
 
 # Tool schemas shared across Gemini functionDeclarations & OpenAI-compatible tools
 _TOOL_SPECS: list[dict[str, Any]] = [
@@ -210,7 +212,7 @@ async def _run_gemini_direct_loop(model: str, question: str) -> str:
     final_text = ""
 
     async with httpx.AsyncClient(timeout=45.0) as client:
-        for _ in range(MAX_TOOL_STEPS):
+        for step in range(1, MAX_TOOL_STEPS + 1):
             payload = {
                 "system_instruction": {"parts": [{"text": ADK_SYSTEM_INSTRUCTION}]},
                 "contents": contents,
@@ -219,12 +221,38 @@ async def _run_gemini_direct_loop(model: str, question: str) -> str:
             }
             data: dict[str, Any] = {}
             for attempt in range(4):
+                t_req = time.perf_counter()
+                logger.info(
+                    "[LLM -> HTTP] via=direct provider=gemini model=%s endpoint=%s step=%d attempt=%d",
+                    model,
+                    url,
+                    step,
+                    attempt + 1,
+                )
                 resp = await client.post(url, headers=headers, json=payload)
+                req_ms = round((time.perf_counter() - t_req) * 1000, 1)
                 if resp.status_code in (429, 500, 502, 503, 504) and attempt < 3:
-                    await asyncio.sleep(_retry_wait_seconds(resp, attempt))
+                    wait_s = _retry_wait_seconds(resp, attempt)
+                    logger.warning(
+                        "[LLM !! RETRY] via=direct provider=gemini model=%s status=%d wait=%.1fs",
+                        model,
+                        resp.status_code,
+                        wait_s,
+                    )
+                    await asyncio.sleep(wait_s)
                     continue
                 resp.raise_for_status()
                 data = resp.json()
+                cands = data.get("candidates") or []
+                pts = (cands[0].get("content") or {}).get("parts") or [] if cands else []
+                fn_cnt = sum(1 for p in pts if "functionCall" in p)
+                logger.info(
+                    "[LLM <- HTTP] via=direct provider=gemini model=%s status=%d tool_calls=%d duration=%.1fms",
+                    model,
+                    resp.status_code,
+                    fn_cnt,
+                    req_ms,
+                )
                 break
 
             candidates = data.get("candidates") or []
@@ -284,7 +312,7 @@ async def _run_openai_compat_direct_loop(provider: str, model: str, question: st
     final_text = ""
 
     async with httpx.AsyncClient(timeout=timeout_s) as client:
-        for _ in range(MAX_TOOL_STEPS):
+        for step in range(1, MAX_TOOL_STEPS + 1):
             payload = {
                 "model": model,
                 "messages": messages,
@@ -294,12 +322,39 @@ async def _run_openai_compat_direct_loop(provider: str, model: str, question: st
             }
             data: dict[str, Any] = {}
             for attempt in range(4):
+                t_req = time.perf_counter()
+                logger.info(
+                    "[LLM -> HTTP] via=direct provider=%s model=%s endpoint=%s step=%d attempt=%d",
+                    provider,
+                    model,
+                    url,
+                    step,
+                    attempt + 1,
+                )
                 resp = await client.post(url, headers=headers, json=payload)
+                req_ms = round((time.perf_counter() - t_req) * 1000, 1)
                 if resp.status_code in (429, 500, 502, 503, 504) and attempt < 3:
-                    await asyncio.sleep(_retry_wait_seconds(resp, attempt))
+                    wait_s = _retry_wait_seconds(resp, attempt)
+                    logger.warning(
+                        "[LLM !! RETRY] via=direct provider=%s model=%s status=%d wait=%.1fs",
+                        provider,
+                        model,
+                        resp.status_code,
+                        wait_s,
+                    )
+                    await asyncio.sleep(wait_s)
                     continue
                 resp.raise_for_status()
                 data = resp.json()
+                tc_cnt = len(((data.get("choices") or [{}])[0]).get("message", {}).get("tool_calls") or [])
+                logger.info(
+                    "[LLM <- HTTP] via=direct provider=%s model=%s status=%d tool_calls=%d duration=%.1fms",
+                    provider,
+                    model,
+                    resp.status_code,
+                    tc_cnt,
+                    req_ms,
+                )
                 break
 
             msg = ((data.get("choices") or [{}])[0]).get("message") or {}
@@ -378,6 +433,13 @@ async def answer_question_direct(
         turn_ctx_var.reset(token)
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+    logger.info(
+        "[DIRECT <- DONE] provider=%s model=%s tool_calls=%d elapsed=%.1fms",
+        active_provider,
+        active_model,
+        len(turn_ctx.tool_calls),
+        elapsed_ms,
+    )
 
     if not final_text:
         final_text = (

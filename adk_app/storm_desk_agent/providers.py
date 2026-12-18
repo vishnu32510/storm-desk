@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
+import time
 import uuid
 from typing import Any, AsyncGenerator
 
@@ -19,6 +21,8 @@ from google.adk.models.base_llm import BaseLlm
 from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
 from google.genai import types
+
+logger = logging.getLogger("storm_desk.llm")
 
 GEMINI_FREE_MODELS: list[dict[str, str]] = [
     {"id": "gemini-3.1-flash-lite", "label": "Gemini 3.1 Flash-Lite (500 RPD)"},
@@ -353,12 +357,38 @@ class OpenAICompatLlm(BaseLlm):
         data: dict[str, Any] = {}
         async with httpx.AsyncClient(timeout=self.timeout_s) as client:
             for attempt in range(self.max_retries + 1):
+                t_req = time.perf_counter()
+                logger.info(
+                    "[LLM -> HTTP] via=adk provider=%s model=%s endpoint=%s attempt=%d",
+                    self.provider_name,
+                    self.model,
+                    self.endpoint_url,
+                    attempt + 1,
+                )
                 resp = await client.post(self.endpoint_url, headers=headers, json=payload)
+                req_ms = round((time.perf_counter() - t_req) * 1000, 1)
                 if resp.status_code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
-                    await asyncio.sleep(_retry_wait_seconds(resp, attempt))
+                    wait_s = _retry_wait_seconds(resp, attempt)
+                    logger.warning(
+                        "[LLM !! RETRY] via=adk provider=%s model=%s status=%d wait=%.1fs",
+                        self.provider_name,
+                        self.model,
+                        resp.status_code,
+                        wait_s,
+                    )
+                    await asyncio.sleep(wait_s)
                     continue
                 resp.raise_for_status()
                 data = resp.json()
+                tc_count = len(((data.get("choices") or [{}])[0]).get("message", {}).get("tool_calls") or [])
+                logger.info(
+                    "[LLM <- HTTP] via=adk provider=%s model=%s status=%d tool_calls=%d duration=%.1fms",
+                    self.provider_name,
+                    self.model,
+                    resp.status_code,
+                    tc_count,
+                    req_ms,
+                )
                 break
 
         choice = (data.get("choices") or [{}])[0]
