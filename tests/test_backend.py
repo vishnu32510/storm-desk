@@ -176,11 +176,13 @@ def test_deterministic_analytical_math_and_quotes(test_db: tuple[Path, Path]) ->
             row = conn.execute("SELECT raw_text FROM reports WHERE id = ?", (src["report_id"],)).fetchone()
             assert src["quote"] in row["raw_text"]
 
-        # Largest hail size in Texas -> SD-0026 (5.2 in)
+        # Largest hail size in Texas -> only winning SD-0026 (5.2 in)
         hail_res = answer_question(conn, "What was the largest hail size in Texas?", use_llm=False)
         assert hail_res["not_in_data"] is False
         assert hail_res["stats"]["max"] == pytest.approx(5.2)
         assert "SD-0026" in hail_res["answer"]
+        assert [r["id"] for r in hail_res["reports"]] == ["SD-0026"]
+        assert len(hail_res["sources"]) == 1
 
         # Total deaths -> SD-0033 (2)
         death_res = answer_question(conn, "How many total deaths were reported?", use_llm=False)

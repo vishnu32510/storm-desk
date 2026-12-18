@@ -21,7 +21,7 @@ def answer_question(
     if not q:
         return AskResponse(
             question=q,
-            answer="Please enter a question about the 300 US storm reports.",
+            answer="Please enter a question about the NOAA US storm reports.",
             mode="unanswerable",
             not_in_data=True,
             planner_used="guardrail",

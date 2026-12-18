@@ -197,11 +197,12 @@ Available structured columns per report:
 
 Choose ONE mode:
 1. "analytical": for "how many", "count", "total", "sum", "biggest", "largest", "highest", "strongest", "deadliest", "most", "average", "which state/storm had the most/highest...".
-   - operation: "count", "sum", "max", "min", "avg", "breakdown" (when grouped by state/event_type/tornado_rating/damaged), or "sum_and_max" (when asking for BOTH total AND highest/biggest, e.g. "total property damage in Texas and which storm had the highest").
+   - operation: "count", "sum", "max", "min", "avg", "breakdown" (ALWAYS use "breakdown" + group_by="state" for questions like "which state had the most/highest X" or "by state"; likewise group_by="event_type" / "tornado_rating" / "damaged"), or "sum_and_max" (when asking for BOTH total AND highest/biggest, e.g. "total property damage in Texas and which storm had the highest").
    - metric: "reports", "deaths", "injuries", "property_damage_usd", "hail_size_in", "wind_speed_mph", or "tornado_rating".
    - group_by: null, "state", "event_type", "tornado_rating", or "damaged".
 2. "retrieval": for "show me...", "list...", "find...", "which reports mention...", "what happened in...".
    - Put specific free-text search words/phrases in `filters.text_terms` (avoid generic words like "storm", "report", "show", "damage", "us").
+   - For questions about hail (e.g. "what all has hail", "show me hail reports", "how many hail storms"), set `filters.event_types: ["Hail"]` (the SQL layer automatically matches both `event_type = 'Hail'` and any report with a non-null `hail_size_in`).
    - Use `text_match_mode`: "all" when all terms must appear (e.g., ["trees", "house"]), or "any" when the user says "or" (e.g., "houses or vehicles").
 3. "unanswerable": if the question asks for information NOT in the NOAA storm reports (insurance carriers, claims paid, policy numbers, deductibles, victim names, future forecasts, repair timelines, etc.). Set `unanswerable_reason` clearly.
 

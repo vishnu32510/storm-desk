@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   Calculator,
@@ -21,6 +21,17 @@ export function AnswerCard({
   onSelectSource,
 }: AnswerCardProps) {
   const [showPlan, setShowPlan] = useState(false);
+  const [showAllSources, setShowAllSources] = useState(false);
+
+  useEffect(() => {
+    setShowAllSources(false);
+  }, [response]);
+
+  const INITIAL_SOURCES = 6;
+  const visibleSources = showAllSources
+    ? response.sources
+    : response.sources.slice(0, INITIAL_SOURCES);
+  const hiddenCount = Math.max(0, response.sources.length - INITIAL_SOURCES);
 
   const badge = response.not_in_data
     ? {
@@ -95,7 +106,7 @@ export function AnswerCard({
             inspect full report)
           </div>
           <div className="flex flex-wrap gap-2">
-            {response.sources.map((src, idx) => {
+            {visibleSources.map((src, idx) => {
               const isSelected = selectedReportId === src.report_id;
               return (
                 <button
@@ -124,6 +135,17 @@ export function AnswerCard({
               );
             })}
           </div>
+          {hiddenCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowAllSources((prev) => !prev)}
+              className="mt-2.5 text-xs font-semibold text-blue-600 hover:text-blue-800 hover:underline"
+            >
+              {showAllSources
+                ? "Show fewer sources"
+                : `Show all ${response.sources.length} sources (+${hiddenCount} more)`}
+            </button>
+          )}
         </div>
       )}
 

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, ArrowUpDown, MapPin, MapPinOff } from "lucide-react";
 import type { StormReport } from "../types";
 import { formatUsd, getEventColor } from "../utils/format";
@@ -24,8 +24,13 @@ export function ReportsTable({
   selectedReportId,
   onSelectReport,
 }: ReportsTableProps) {
-  const [sortKey, setSortKey] = useState<SortKey>("date");
+  // null preserves backend relevance/metric rank order until the user clicks a column header
+  const [sortKey, setSortKey] = useState<SortKey | null>(null);
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+
+  useEffect(() => {
+    setSortKey(null);
+  }, [reports]);
 
   const toggleSort = (key: SortKey) => {
     if (sortKey === key) {
@@ -45,6 +50,7 @@ export function ReportsTable({
   };
 
   const sorted = useMemo(() => {
+    if (!sortKey) return reports;
     const copy = [...reports];
     copy.sort((a, b) => {
       const av = a[sortKey];

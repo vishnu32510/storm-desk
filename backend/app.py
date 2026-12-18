@@ -74,7 +74,7 @@ def create_app(
     app = FastAPI(
         title="Storm Desk API",
         version="0.1.0",
-        description="Source-grounded Q&A over 300 NOAA US storm reports for insurance underwriting.",
+        description="Source-grounded Q&A over NOAA US storm reports for insurance underwriting.",
         lifespan=lifespan,
     )
 
@@ -97,7 +97,7 @@ def create_app(
             "status": "ok",
             "llm_provider": os.getenv("LLM_PROVIDER", "gemini"),
             "qa_model": os.getenv("GEMINI_QA_MODEL") or os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite"),
-            "extract_model": os.getenv("GEMINI_EXTRACT_MODEL") or os.getenv("GEMINI_MODEL", "gemini-4-helium"),
+            "extract_model": os.getenv("GEMINI_EXTRACT_MODEL") or os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
             **stats,
         }
 

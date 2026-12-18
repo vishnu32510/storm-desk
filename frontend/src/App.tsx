@@ -67,7 +67,7 @@ export default function App() {
     try {
       const [hRes, rRes] = await Promise.all([
         fetch("/api/health"),
-        fetch("/api/reports?limit=300"),
+        fetch("/api/reports?limit=500"),
       ]);
       if (hRes.ok) {
         setHealth(await hRes.json());
@@ -165,7 +165,8 @@ export default function App() {
                 Storm Desk
               </h1>
               <p className="text-xs text-slate-500">
-                Source-grounded underwriting intelligence over 300 NOAA US storm reports
+                Source-grounded underwriting intelligence over{" "}
+                {health ? `${health.total_reports} ` : ""}NOAA US storm reports
               </p>
             </div>
           </div>
@@ -234,7 +235,11 @@ export default function App() {
                   type="button"
                   onClick={handleReset}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
-                  title="Reset to all 300 reports"
+                        title={
+                          health
+                            ? `Reset to all ${health.total_reports} reports`
+                            : "Reset to all reports"
+                        }
                 >
                   <RotateCcw className="h-4 w-4" />
                   Reset

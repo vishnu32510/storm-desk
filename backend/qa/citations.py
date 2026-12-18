@@ -27,7 +27,7 @@ _FILTER_CITATION_RULES: tuple[tuple[Callable[[QueryFilters], bool], str, str, st
         "wind_speed_mph_quote",
     ),
     (
-        lambda f: f.min_hail_in is not None,
+        lambda f: f.min_hail_in is not None or "Hail" in f.event_types,
         "hail_size_in",
         "hail_size_in",
         "hail_size_in_quote",

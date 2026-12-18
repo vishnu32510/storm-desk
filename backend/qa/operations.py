@@ -152,11 +152,11 @@ def _op_extreme(ctx: OperationContext, *, direction: str) -> ExecutionResult:
             stats={"matching_count": 0},
         )
 
-    order = "DESC" if direction == "max" else "ASC"
-    rows = ctx.query.fetch_rows(f"ORDER BY r.{ctx.col} {order}, r.id ASC", limit=100)
-    top_row = rows[0]
+    tied = ctx.query.with_clause(f"r.{ctx.col} = ?", extreme_sql_val).fetch_rows(
+        "ORDER BY r.id ASC", limit=50
+    )
+    top_row = tied[0]
     extreme_val = top_row["tornado_rating"] if ctx.metric == "tornado_rating" else top_row[ctx.col]
-    tied = [r for r in rows if r[ctx.col] == top_row[ctx.col]]
     word = "Highest" if direction == "max" else "Lowest"
     formatted = format_metric_value(ctx.metric, extreme_val)
 
@@ -172,12 +172,12 @@ def _op_extreme(ctx: OperationContext, *, direction: str) -> ExecutionResult:
             f"{tied_ids}.{ctx.coverage_note}"
         )
 
-    citations, serialized = _serialize_with_citations(rows, ctx.metric, ctx.plan)
+    citations, serialized = _serialize_with_citations(tied, ctx.metric, ctx.plan)
     return ExecutionResult(
         answer=answer,
         sources=citations,
         reports=serialized,
-        map_stats=agg.map_stats,
+        map_stats=map_stats_from_rows(tied),
         stats={
             direction: extreme_val,
             "report_ids": [r["id"] for r in tied],
@@ -275,9 +275,10 @@ def execute_analytical(
 ) -> ExecutionResult:
     """Dispatch an analytical QueryPlan to its registered deterministic SQL operation."""
     if plan.uses_extracted_fields() and int(db_stats.get("extracted_reports") or 0) == 0:
+        total = int(db_stats.get("total_reports") or 0)
         return empty_result(
             "Not in the data yet: structured fields have not been loaded from records.jsonl "
-            "(0 of 300 reports extracted). Run `uv run python -m extraction.extract` first, then restart or refresh.",
+            f"(0 of {total} reports extracted). Run `uv run python -m extraction.extract` first, then restart or refresh.",
             stats={"extracted_reports": 0},
         )
 
@@ -299,7 +300,7 @@ def execute_analytical(
         metric=metric,
         col=col,
         label=label,
-        scope=describe_scope(plan.filters),
+        scope=describe_scope(plan.filters, metric=metric),
         coverage_note=partial_coverage_note(db_stats, plan),
     )
     handler = OPERATIONS.get(op, _op_count)

@@ -38,6 +38,9 @@ from extraction.schema import StormRecord
 from extraction.validator import load_reports_csv, validate_record
 
 
+def _redact_secrets(msg: str) -> str:
+    """Strip any API keys from exception/URL strings before logging."""
+    return re.sub(r"([?&]key=)[^&\s'\"]+", r"\1REDACTED", msg)
 def _strip_json_fences(raw: str) -> str:
     text = raw.strip()
     if text.startswith("```"):
@@ -87,7 +90,7 @@ class LLMClient:
             self.model = (
                 model
                 or os.getenv("GEMINI_EXTRACT_MODEL", "").strip()
-                or os.getenv("GEMINI_MODEL", "gemini-4-helium").strip()
+                or os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
             )
         elif self.provider == "groq":
             self.api_key = os.getenv("GROQ_API_KEY", "").strip()
@@ -158,7 +161,11 @@ class LLMClient:
                     "responseMimeType": "application/json",
                 },
             }
-            resp = self.client.post(url, params={"key": self.api_key}, json=payload)
+            resp = self.client.post(
+                url,
+                headers={"x-goog-api-key": self.api_key},
+                json=payload,
+            )
             resp.raise_for_status()
             data = resp.json()
             meta = data.get("usageMetadata") or {}
@@ -364,8 +371,8 @@ def extract_all(
                     if isinstance(item, dict)
                 }
             except Exception as exc:
-                batch_error_msg = str(exc)
-                print(f"  Batch request error: {exc}", file=sys.stderr)
+                batch_error_msg = _redact_secrets(str(exc))
+                print(f"  Batch request error: {batch_error_msg}", file=sys.stderr)
                 raw_by_id = {}
             llm_duration_s = round(time.perf_counter() - llm_start, 3)
 
@@ -407,14 +414,15 @@ def extract_all(
                         retry_items = retry_resp.get("records") or []
                         retry_cand = retry_items[0] if retry_items else None
                     except Exception as exc:
-                        errors = [f"Retry request failed: {exc}"]
+                        safe_err = _redact_secrets(str(exc))
+                        errors = [f"Retry request failed: {safe_err}"]
                         batch_retry_details.append(
                             {
                                 "report_id": rid,
                                 "attempt": attempt,
                                 "trigger_errors": trigger_errors,
                                 "resolved": False,
-                                "error": str(exc),
+                                "error": safe_err,
                             }
                         )
                         continue
@@ -560,7 +568,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--provider", default=os.getenv("LLM_PROVIDER", "gemini"), choices=["gemini", "groq", "ollama"])
     parser.add_argument("--model", default=None, help="Override default model for provider")
-    parser.add_argument("--batch-size", type=int, default=5, help="Reports per LLM call (default 5)")
+    parser.add_argument("--batch-size", type=int, default=10, help="Reports per LLM call (default 5)")
     parser.add_argument("--retries", type=int, default=2, help="Max validation retries per failed row (default 2)")
     parser.add_argument("--delay", type=float, default=1.5, help="Seconds to pause between calls (default 1.5)")
     parser.add_argument("--ids", nargs="*", default=None, help="Optional specific report IDs to (re-)extract")

@@ -79,21 +79,21 @@ def build_fts_query(terms: list[str], mode: str = "all") -> str:
     return joiner.join(clean_terms)
 
 
-def describe_scope(filters: QueryFilters) -> str:
+def describe_scope(filters: QueryFilters, metric: str | None = None) -> str:
     parts: list[str] = []
     if filters.event_types:
-        parts.append("/".join(filters.event_types))
+        parts.append(f"classified as {'/'.join(filters.event_types)}")
     if filters.tornado_ratings:
-        parts.append("/".join(filters.tornado_ratings))
+        parts.append(f"rated {'/'.join(filters.tornado_ratings)}")
     if filters.min_tornado_rating:
-        parts.append(f"{filters.min_tornado_rating}+")
+        parts.append(f"rated {filters.min_tornado_rating}+")
     if filters.damaged_categories:
         parts.append("damaging " + ", ".join(filters.damaged_categories))
-    if filters.has_deaths:
+    if filters.has_deaths and metric != "deaths":
         parts.append("with reported deaths")
-    if filters.has_injuries:
+    if filters.has_injuries and metric != "injuries":
         parts.append("with reported injuries")
-    if filters.has_damage_usd:
+    if filters.has_damage_usd and metric != "property_damage_usd":
         parts.append("with reported dollar property damage")
     if filters.min_wind_mph is not None:
         parts.append(f"with wind >= {filters.min_wind_mph} mph")
@@ -109,7 +109,7 @@ def describe_scope(filters: QueryFilters) -> str:
         parts.append(f"in month {filters.month:02d}")
     if filters.text_terms:
         parts.append(f"matching {', '.join(repr(t) for t in filters.text_terms)}")
-    return " ".join(parts) if parts else "across all 300 reports"
+    return " ".join(parts) if parts else "across all reports"
 
 
 @dataclass(frozen=True)
@@ -173,7 +173,10 @@ class ReportQuery:
             self.params.append(f"%{f.county}%")
         if f.event_types:
             ph = ", ".join("?" for _ in f.event_types)
-            self.clauses.append(f"r.event_type IN ({ph})")
+            if "Hail" in f.event_types:
+                self.clauses.append(f"(r.event_type IN ({ph}) OR r.hail_size_in IS NOT NULL)")
+            else:
+                self.clauses.append(f"r.event_type IN ({ph})")
             self.params.extend(f.event_types)
         if f.damaged_categories:
             ph = ", ".join("?" for _ in f.damaged_categories)
