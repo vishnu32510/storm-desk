@@ -101,7 +101,7 @@ export function MetricsPage({ onBack }: MetricsPageProps) {
           </h3>
           <p className="mt-1 text-sm text-slate-600">
             Run the extraction pipeline once to populate <code>records.jsonl</code> and{" "}
-            <code>extraction_runs.jsonl</code>, then restart <code>./start.sh</code>:
+            <code>data/metrics/extraction_runs.jsonl</code>, then restart <code>./scripts/start.sh</code>:
           </p>
           <pre className="mx-auto mt-4 inline-block rounded-lg bg-slate-900 px-4 py-2.5 text-xs text-slate-100">
             uv run python -m extraction.extract --provider gemini --batch-size 5

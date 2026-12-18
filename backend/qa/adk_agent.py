@@ -3,7 +3,7 @@
 The agent definition (`root_agent`), prompts, and read-only SQLite/FTS5 tools live in
 `adk_app/storm_desk_agent/` following Google ADK's standard package layout so the exact
 same agent powers both:
-- Storm Desk's custom React + Leaflet app (`./start.sh` on http://localhost:8000)
+- Storm Desk's custom React + Leaflet app (`./scripts/start.sh` on http://localhost:8000)
 - Google's built-in ADK Developer Web UI (`uv run adk web adk_app --port 8001`)
 """
 
@@ -163,17 +163,26 @@ def _build_grounding_from_sqlite(
 
 
 class StormDeskADKService:
-    """Manages Google ADK Runner + InMemorySessionService for FastAPI multi-turn chat."""
+    """Manages Google ADK Runners + shared InMemorySessionService across providers/models."""
 
-    def __init__(self, model: str | None = None) -> None:
-        self.model = resolve_agent_model(model)
+    def __init__(self, model: str | None = None, provider: str | None = None) -> None:
+        self.default_provider = (provider or os.getenv("LLM_PROVIDER", "gemini")).strip().lower()
+        self.model = resolve_agent_model(model, provider=self.default_provider)
         self.session_service = InMemorySessionService()
-        self.agent = create_storm_desk_agent(self.model)
-        self.runner = Runner(
-            agent=self.agent,
-            app_name=APP_NAME,
-            session_service=self.session_service,
-        )
+        self._runners: dict[tuple[str, str], Runner] = {}
+
+    def _get_runner(self, provider: str, model: str) -> Runner:
+        key = (provider, model)
+        runner = self._runners.get(key)
+        if runner is None:
+            agent = create_storm_desk_agent(model=model, provider=provider)
+            runner = Runner(
+                agent=agent,
+                app_name=APP_NAME,
+                session_service=self.session_service,
+            )
+            self._runners[key] = runner
+        return runner
 
     async def ensure_session(self, session_id: str) -> str:
         existing = await self.session_service.get_session(
@@ -205,8 +214,12 @@ class StormDeskADKService:
         question: str,
         session_id: str | None = None,
         stateless: bool = False,
+        provider: str | None = None,
+        model: str | None = None,
     ) -> dict[str, Any]:
         q = question.strip()
+        active_provider = (provider or self.default_provider or "gemini").strip().lower()
+        active_model = resolve_agent_model(model, provider=active_provider)
         sid = (
             f"oneshot-{uuid.uuid4().hex[:12]}"
             if stateless
@@ -232,13 +245,18 @@ class StormDeskADKService:
                     answer=f"Not in the data. {reason}",
                     mode="unanswerable",
                     not_in_data=True,
-                    planner_used=f"{engine_tag}:guardrail ({self.model})",
+                    planner_used=f"{engine_tag}:guardrail ({active_provider}/{active_model})",
                     session_id=public_sid,
                 ).model_dump(mode="json")
 
-        if not (os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("GOOGLE_API_KEY", "").strip()):
-            raise RuntimeError("GEMINI_API_KEY is not configured for the Google ADK agent.")
+        if active_provider == "gemini" and not (
+            os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("GOOGLE_API_KEY", "").strip()
+        ):
+            raise RuntimeError("GEMINI_API_KEY is not configured for Gemini.")
+        if active_provider == "groq" and not os.getenv("GROQ_API_KEY", "").strip():
+            raise RuntimeError("GROQ_API_KEY is not configured for Groq.")
 
+        runner = self._get_runner(active_provider, active_model)
         await self.ensure_session(sid)
 
         turn_ctx = _TurnContext(db_path=db_path)
@@ -251,7 +269,7 @@ class StormDeskADKService:
                 role="user",
                 parts=[types.Part.from_text(text=q)],
             )
-            async for event in self.runner.run_async(
+            async for event in runner.run_async(
                 user_id=DEFAULT_USER_ID,
                 session_id=sid,
                 new_message=user_content,
@@ -304,7 +322,8 @@ class StormDeskADKService:
         trace_payload = {
             "engine": "adk",
             "stateless": stateless,
-            "model": self.model,
+            "provider": active_provider,
+            "model": active_model,
             "session_id": public_sid,
             "elapsed_ms": elapsed_ms,
             "cited_field": cited_field,
@@ -316,7 +335,7 @@ class StormDeskADKService:
             answer=final_text,
             mode=mode,
             not_in_data=is_not_in_data,
-            planner_used=f"{engine_tag} ({self.model})",
+            planner_used=f"{engine_tag}:{active_provider} ({active_model})",
             session_id=public_sid,
             query_plan=trace_payload,
             sources=citations,

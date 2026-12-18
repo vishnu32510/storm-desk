@@ -23,6 +23,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from adk_app.storm_desk_agent.providers import discover_providers
 from backend.db import (
     get_connection,
     get_db_stats,
@@ -49,6 +50,8 @@ class AskRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=500)
     engine: Literal["planner", "adk"] = "planner"
     session_id: str | None = Field(default=None, max_length=100)
+    provider: Literal["gemini", "groq", "ollama"] | None = None
+    model: str | None = Field(default=None, max_length=120)
 
 
 def create_app(
@@ -99,16 +102,21 @@ def create_app(
             stats = get_db_stats(conn)
         finally:
             conn.close()
-        adk_ready = bool(os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("GOOGLE_API_KEY", "").strip())
+        catalog = discover_providers(check_ollama=True)
+        adk_ready = len(catalog["providers"]) > 0
         return {
             "status": "ok",
-            "llm_provider": os.getenv("LLM_PROVIDER", "gemini"),
-            "qa_model": os.getenv("GEMINI_QA_MODEL") or os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite"),
-            "agent_model": app.state.adk_service.model,
+            "llm_provider": catalog["default_provider"],
+            "qa_model": catalog["default_model"],
+            "agent_model": catalog["default_model"],
             "adk_available": adk_ready,
-            "extract_model": os.getenv("GEMINI_EXTRACT_MODEL") or os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
+            "extract_model": os.getenv("GEMINI_EXTRACT_MODEL") or os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite"),
             **stats,
         }
+
+    @app.get("/api/models")
+    def models() -> dict[str, Any]:
+        return discover_providers(check_ollama=True)
 
     @app.get("/api/metrics")
     def metrics() -> dict[str, Any]:
@@ -132,6 +140,8 @@ def create_app(
                 payload.question,
                 session_id=None if stateless else payload.session_id,
                 stateless=stateless,
+                provider=payload.provider,
+                model=payload.model,
             )
         except Exception as exc:
             conn = get_connection(app.state.db_path)

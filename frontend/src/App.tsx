@@ -21,7 +21,10 @@ import { StormMap } from "./components/StormMap";
 import type {
   AskResponse,
   HealthResponse,
+  LlmProviderId,
   MapStats,
+  ModelsCatalogResponse,
+  ProviderCatalogEntry,
   QaEngine,
   SourceCitation,
   StormReport,
@@ -59,6 +62,9 @@ function makeSessionId(): string {
 export default function App() {
   const [route, setRoute] = useState<string>(() => window.location.pathname);
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [providers, setProviders] = useState<ProviderCatalogEntry[]>([]);
+  const [selectedProvider, setSelectedProvider] = useState<LlmProviderId | "">("");
+  const [selectedModel, setSelectedModel] = useState<string>("");
   const [engine, setEngine] = useState<QaEngine>("adk");
   const [evidenceView, setEvidenceView] = useState<EvidenceView>("split");
 
@@ -99,9 +105,10 @@ export default function App() {
 
   const loadAllReports = async () => {
     try {
-      const [hRes, rRes] = await Promise.all([
+      const [hRes, rRes, mRes] = await Promise.all([
         fetch("/api/health"),
         fetch("/api/reports?limit=500"),
+        fetch("/api/models"),
       ]);
       if (hRes.ok) {
         const hData: HealthResponse = await hRes.json();
@@ -110,6 +117,21 @@ export default function App() {
           setEngine("planner");
         }
       }
+      if (mRes.ok) {
+        const mData: ModelsCatalogResponse = await mRes.json();
+        setProviders(mData.providers);
+        setSelectedProvider((prev) => {
+          if (prev && mData.providers.some((p) => p.id === prev)) return prev;
+          const def = mData.providers.find((p) => p.id === mData.default_provider);
+          return def ? def.id : (mData.providers[0]?.id ?? "");
+        });
+        setSelectedModel((prev) => {
+          if (prev) return prev;
+          return mData.default_model && mData.default_model !== "heuristic"
+            ? mData.default_model
+            : (mData.providers[0]?.default_model ?? "");
+        });
+      }
       if (rRes.ok) {
         const data = await rRes.json();
         setReports(data.reports);
@@ -117,6 +139,17 @@ export default function App() {
       }
     } catch {
       setError("Could not connect to Storm Desk API on /api. Is the backend running?");
+    }
+  };
+
+  const activeProviderEntry =
+    providers.find((p) => p.id === selectedProvider) ?? providers[0] ?? null;
+
+  const handleProviderChange = (nextProvider: LlmProviderId) => {
+    setSelectedProvider(nextProvider);
+    const entry = providers.find((p) => p.id === nextProvider);
+    if (entry) {
+      setSelectedModel(entry.default_model);
     }
   };
 
@@ -170,6 +203,8 @@ export default function App() {
           question: trimmed,
           engine: "adk",
           session_id: sessionId,
+          provider: selectedProvider || undefined,
+          model: selectedModel || undefined,
         }),
       });
       if (!res.ok) {
@@ -209,6 +244,8 @@ export default function App() {
         body: JSON.stringify({
           question: trimmed,
           engine: "planner",
+          provider: selectedProvider || undefined,
+          model: selectedModel || undefined,
         }),
       });
       if (!res.ok) {
@@ -308,32 +345,68 @@ export default function App() {
             </button>
 
             {route !== "/metrics" && (
-              <div className="ml-2 inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs font-medium">
-                <button
-                  type="button"
-                  onClick={() => handleEngineSwitch("adk")}
-                  disabled={health?.adk_available === false}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 transition ${engine === "adk"
-                      ? "bg-white text-indigo-700 shadow-sm"
-                      : "text-slate-600 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs font-medium">
+                  <button
+                    type="button"
+                    onClick={() => handleEngineSwitch("adk")}
+                    disabled={health?.adk_available === false}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 transition ${
+                      engine === "adk"
+                        ? "bg-white text-indigo-700 shadow-sm"
+                        : "text-slate-600 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
                     }`}
-                  title="Multi-turn Google ADK SQL + FTS5 chat assistant"
-                >
-                  <Bot className="h-3.5 w-3.5" />
-                  ADK Chat
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleEngineSwitch("planner")}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 transition ${engine === "planner"
-                      ? "bg-white text-slate-900 shadow-sm"
-                      : "text-slate-600 hover:text-slate-900"
+                    title="Multi-turn Google ADK SQL + FTS5 chat assistant"
+                  >
+                    <Bot className="h-3.5 w-3.5" />
+                    ADK Chat
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleEngineSwitch("planner")}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 transition ${
+                      engine === "planner"
+                        ? "bg-white text-slate-900 shadow-sm"
+                        : "text-slate-600 hover:text-slate-900"
                     }`}
-                  title="Stateless single-query mode using the same read-only SQLite + FTS5 tools (no session memory; offline fallback if no API key)"
-                >
-                  <Zap className="h-3.5 w-3.5" />
-                  Single Query
-                </button>
+                    title="Stateless single-query mode using the same read-only SQLite + FTS5 tools (no session memory; offline fallback if no API key)"
+                  >
+                    <Zap className="h-3.5 w-3.5" />
+                    Single Query
+                  </button>
+                </div>
+
+                {providers.length > 0 && activeProviderEntry && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <select
+                      aria-label="LLM Provider"
+                      value={activeProviderEntry.id}
+                      onChange={(e) =>
+                        handleProviderChange(e.target.value as LlmProviderId)
+                      }
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100"
+                    >
+                      {providers.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      aria-label="LLM Model"
+                      value={selectedModel || activeProviderEntry.default_model}
+                      onChange={(e) => setSelectedModel(e.target.value)}
+                      className="max-w-[230px] truncate rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100"
+                    >
+                      {activeProviderEntry.models.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -371,7 +444,12 @@ export default function App() {
             <div className="lg:col-span-6">
               <ChatWorkspace
                 totalReports={health?.total_reports ?? null}
-                agentModel={health?.agent_model ?? health?.qa_model ?? "gemini-3.1-flash-lite"}
+                agentModel={
+                  selectedModel ||
+                  health?.agent_model ||
+                  health?.qa_model ||
+                  "gemini-3.1-flash-lite"
+                }
                 turns={chatTurns}
                 activeTurnId={activeTurnId}
                 pendingQuestion={pendingQuestion}

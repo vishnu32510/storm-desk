@@ -586,3 +586,33 @@ def test_incremental_db_upsert_sync(tmp_path: Path) -> None:
         assert fts_hits == ["SD-0003"]
     finally:
         conn.close()
+
+
+def test_models_catalog_discovery_providers(monkeypatch: pytest.MonkeyPatch, test_db: tuple[Path, Path]) -> None:
+    from adk_app.storm_desk_agent import providers as prov_mod
+
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gem-key")
+    monkeypatch.setenv("GEMINI_QA_MODEL", "gemini-3.1-flash-lite")
+    monkeypatch.setenv("GROQ_API_KEY", "test-groq-key")
+    monkeypatch.setenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+    monkeypatch.setattr(
+        prov_mod,
+        "ping_ollama_models",
+        lambda base_url=None, timeout=0.6: [{"id": "qwen2.5:14b", "label": "qwen2.5:14b"}],
+    )
+
+    jsonl_path, db_path = test_db
+    app = create_app(csv_path=REAL_CSV, jsonl_path=jsonl_path, db_path=db_path)
+    with TestClient(app) as client:
+        res = client.get("/api/models")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["default_provider"] == "gemini"
+        assert body["default_model"] == "gemini-3.1-flash-lite"
+        ids = [p["id"] for p in body["providers"]]
+        assert ids == ["gemini", "groq", "ollama"]
+        gem_models = [m["id"] for m in body["providers"][0]["models"]]
+        assert "gemini-3.1-flash-lite" in gem_models
+        assert "gemini-helium" in gem_models
+        assert body["providers"][2]["models"][0]["id"] == "qwen2.5:14b"

@@ -49,6 +49,26 @@ export interface MapStats {
 }
 
 export type QaEngine = "planner" | "adk";
+export type LlmProviderId = "gemini" | "groq" | "ollama";
+
+export interface ModelOption {
+  id: string;
+  label: string;
+}
+
+export interface ProviderCatalogEntry {
+  id: LlmProviderId;
+  label: string;
+  default_model: string;
+  base_url?: string;
+  models: ModelOption[];
+}
+
+export interface ModelsCatalogResponse {
+  default_provider: string;
+  default_model: string;
+  providers: ProviderCatalogEntry[];
+}
 
 export interface AdkToolCall {
   tool: string;

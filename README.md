@@ -5,10 +5,12 @@ Source-grounded underwriting intelligence over NOAA 2025 US storm reports, built
 ## Start the App in One Command
 
 ```bash
-./start.sh
+./scripts/start.sh
 ```
 
 Then open **http://localhost:8000** in your browser (and **http://localhost:8000/metrics** for extraction pipeline telemetry).
+
+- Project plan & AI workflow log: [docs/PLAN.md](docs/PLAN.md) · [docs/AGENT_PROMPTS.md](docs/AGENT_PROMPTS.md)
 
 - Works out of the box with **zero API keys** (falls back cleanly to an offline deterministic heuristic planner).
 - Copy `.env.example` to `.env` and add a free-tier `GEMINI_API_KEY` to enable Google ADK SQL + FTS5 tool calling (`gemini-3.1-flash-lite`) in both **ADK Chat** (multi-turn session memory) and **Single Query** (stateless one-shot).
@@ -38,10 +40,10 @@ data/
    - **Shared Google ADK Agent (`adk_app/storm_desk_agent/` + [backend/qa/adk_agent.py](backend/qa/adk_agent.py)):** Canonical `LlmAgent` (`root_agent`) with 3 tools (`run_readonly_sql`, `search_reports_fts`, `select_citations`) inside a read-only SQLite sandbox (`?mode=ro` + C-level `set_authorizer` + VM-op limit), NULL-safe SQL negation (`IS NOT` + transparent `NULL` split disclosure), tie-safe `MAX`/`MIN`, fast refusal guardrails, and deterministic Python quote/table/map grounding from SQLite.
      - **`ADK Chat` (`engine="adk"`):** Persistent multi-turn session memory via `InMemorySessionService`.
      - **`Single Query` (`engine="planner"`):** Exact same Google ADK SQL + FTS5 tools in **stateless one-shot mode** (ephemeral session cleared immediately; falls back to offline heuristic planner if no API key is configured).
-   - API endpoints: `POST /api/ask`, `DELETE /api/sessions/{session_id}`, `GET /api/reports`, `GET /api/reports/{id}`, `GET /api/metrics`, `GET /api/health`.
+   - API endpoints: `POST /api/ask`, `DELETE /api/sessions/{session_id}`, `GET /api/models` (live provider/model discovery for Gemini, optional Groq, and local Ollama ping), `GET /api/reports`, `GET /api/reports/{id}`, `GET /api/metrics`, `GET /api/health`.
 3. **Single-Page Web UI (`frontend/`)**
    - React + Vite + Tailwind + `react-leaflet` (OpenStreetMap tiles), served directly by FastAPI on port `8000`.
-   - **`/` (Underwriter Workspace):** Header switcher between **ADK Chat** (ChatGPT/Gemini-style multi-turn split workspace with clickable inline `SD-XXXX` badges, verbatim source chips, expandable `View SQL` tool trace, and synchronized `Split | Map | Table` Live Evidence Panel) and **Single Query** (stateless one-shot view). Includes a fixed-order 8-field **Report Inspector Drawer** with yellow-highlighted verbatim quotes and explicit `Not stated (null)` markers, plus a Leaflet map that strictly omits blank coordinates with exact mapped/unmapped counts.
+   - **`/` (Underwriter Workspace):** Header switcher between **ADK Chat** and **Single Query**, paired with dynamic **Provider & Model dropdowns** (all free-tier Gemini models defaulting to `.env`, plus Groq when `GROQ_API_KEY` is configured and local Ollama when reachable on `OLLAMA_BASE_URL`). Includes a ChatGPT/Gemini-style multi-turn split workspace with clickable inline `SD-XXXX` badges, verbatim source chips, expandable `View SQL` tool trace, synchronized `Split | Map | Table` Live Evidence Panel, and a fixed-order 8-field **Report Inspector Drawer** with yellow-highlighted verbatim quotes and explicit `Not stated (null)` markers.
    - **`/metrics` (Pipeline Telemetry View):** KPI cards, run summaries (`prompt_sha256`, `rows/s`), per-batch latency bars, token breakdown, and a deterministic validator retry audit log loaded from SQLite via `GET /api/metrics`.
 
 ## Extraction Results (All 300 Reports)
@@ -67,7 +69,7 @@ uv run pytest -v
 uv run adk web adk_app --port 8001
 
 # Rebuild frontend & start server
-./start.sh --rebuild
+./scripts/start.sh --rebuild
 ```
 
 ## What I Would Do Next

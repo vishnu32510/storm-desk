@@ -16,26 +16,43 @@ from dotenv import load_dotenv
 from google.adk.agents import LlmAgent
 
 from .prompts import ADK_SYSTEM_INSTRUCTION
+from .providers import (
+    _default_gemini_model,
+    _default_groq_model,
+    _default_ollama_model,
+    build_adk_model,
+)
 from .tools import run_readonly_sql, search_reports_fts, select_citations
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 load_dotenv(PROJECT_ROOT / ".env")
 
 
-def resolve_agent_model(model: str | None = None) -> str:
-    return (
-        model
-        or os.getenv("GEMINI_AGENT_MODEL", "").strip()
-        or os.getenv("GEMINI_QA_MODEL", "").strip()
-        or os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite").strip()
+def resolve_agent_model(model: str | None = None, provider: str = "gemini") -> str:
+    if model and model.strip():
+        return model.strip()
+    p = provider.strip().lower()
+    if p == "groq":
+        return _default_groq_model()
+    if p == "ollama":
+        return _default_ollama_model()
+    return _default_gemini_model()
+
+
+def create_storm_desk_agent(
+    model: str | None = None,
+    provider: str = "gemini",
+) -> LlmAgent:
+    """Build the Storm Desk Google ADK `LlmAgent` for Gemini, Groq, or local Ollama."""
+    resolved_model = resolve_agent_model(model, provider=provider)
+    adk_model = (
+        resolved_model
+        if provider.strip().lower() == "gemini"
+        else build_adk_model(provider, resolved_model)
     )
-
-
-def create_storm_desk_agent(model: str | None = None) -> LlmAgent:
-    """Build the Storm Desk Google ADK `LlmAgent` with read-only SQLite + FTS5 tools."""
     return LlmAgent(
         name="storm_desk_analyst",
-        model=resolve_agent_model(model),
+        model=adk_model,
         description="Source-grounded NOAA storm underwriting SQL & FTS5 analyst.",
         instruction=ADK_SYSTEM_INSTRUCTION,
         tools=[run_readonly_sql, search_reports_fts, select_citations],
