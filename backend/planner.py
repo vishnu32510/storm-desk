@@ -182,11 +182,11 @@ _UNANSWERABLE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
             r"homeowner\s+name|victim\s+name|who\s+owned|stock\s+price|gdp|population)\b",
             re.IGNORECASE,
         ),
-        "That information is not recorded in the 300 NOAA storm reports or extracted fields.",
+        "That information is not recorded in the NOAA storm reports or extracted fields.",
     ),
 ]
 
-PLANNER_SYSTEM_PROMPT = f"""You are a structured query planner for Storm Desk, an insurance underwriting Q&A tool over 300 NOAA 2025 US storm reports.
+PLANNER_SYSTEM_PROMPT = f"""You are a structured query planner for Storm Desk, an insurance underwriting Q&A tool over hundreds of NOAA 2025 US storm reports.
 Convert the user's plain-English question into a JSON QueryPlan. NEVER compute answers or write SQL.
 
 Available structured columns per report:
