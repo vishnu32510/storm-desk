@@ -30,9 +30,9 @@ GEMINI_FREE_MODELS: list[dict[str, str]] = [
 ]
 
 GROQ_FREE_MODELS: list[dict[str, str]] = [
-    {"id": "llama-3.3-70b-versatile", "label": "Llama 3.3 70B Versatile"},
-    {"id": "llama-3.1-8b-instant", "label": "Llama 3.1 8B Instant"},
-    {"id": "qwen/qwen3-32b", "label": "Qwen 3 32B"},
+    {"id": "openai/gpt-oss-120b", "label": "GPT-OSS 120B (128K)"},
+    {"id": "openai/gpt-oss-20b", "label": "GPT-OSS 20B (128K)"},
+    {"id": "qwen/qwen3.8-27b", "label": "Qwen 3.8 27B (128K)"},
 ]
 
 
@@ -45,7 +45,7 @@ def _default_gemini_model() -> str:
 
 
 def _default_groq_model() -> str:
-    return os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip()
+    return os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
 
 
 def _ollama_base_url() -> str:

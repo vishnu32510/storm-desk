@@ -595,7 +595,7 @@ def test_models_catalog_discovery_providers(monkeypatch: pytest.MonkeyPatch, tes
     monkeypatch.setenv("GEMINI_API_KEY", "test-gem-key")
     monkeypatch.setenv("GEMINI_QA_MODEL", "gemini-3.1-flash-lite")
     monkeypatch.setenv("GROQ_API_KEY", "test-groq-key")
-    monkeypatch.setenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+    monkeypatch.setenv("GROQ_MODEL", "openai/gpt-oss-120b")
     monkeypatch.setattr(
         prov_mod,
         "ping_ollama_models",
