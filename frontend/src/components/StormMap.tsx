@@ -10,6 +10,7 @@ interface StormMapProps {
   mapStats: MapStats;
   selectedReportId: string | null;
   onSelectReport: (report: StormReport) => void;
+  heightClass?: string;
 }
 
 const US_CENTER: [number, number] = [39.5, -98.35];
@@ -53,6 +54,7 @@ export function StormMap({
   mapStats,
   selectedReportId,
   onSelectReport,
+  heightClass = "h-[520px]",
 }: StormMapProps) {
   // Strictly exclude reports without valid coordinates so no pin is ever plotted at (0, 0)
   const mappedReports = useMemo(
@@ -73,7 +75,7 @@ export function StormMap({
   );
 
   return (
-    <div className="flex h-[520px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+    <div className={`flex ${heightClass} flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm`}>
       <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-2.5">
         <div className="flex items-center gap-1.5">
           <MapPin className="h-4 w-4 text-blue-600" />
@@ -140,15 +142,28 @@ export function StormMap({
                     <div className="mt-0.5 text-slate-600">
                       {rep.county}, {rep.state}
                     </div>
-                    {rep.event_type && (
-                      <div className="mt-1 font-medium text-slate-800">
-                        {rep.event_type}
+                    <div className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-0.5 border-y border-slate-100 py-1.5 text-[11px]">
+                      <span className="text-slate-400">Event</span>
+                      <span className="font-medium text-slate-800">
+                        {rep.event_type ?? "Unspecified"}
                         {rep.tornado_rating ? ` (${rep.tornado_rating})` : ""}
-                        {rep.property_damage_usd
-                          ? ` · ${formatUsd(rep.property_damage_usd)}`
-                          : ""}
-                      </div>
-                    )}
+                      </span>
+                      <span className="text-slate-400">Damage</span>
+                      <span className="text-slate-800">
+                        {rep.property_damage_usd !== null
+                          ? formatUsd(rep.property_damage_usd)
+                          : "—"}
+                      </span>
+                      <span className="text-slate-400">Wind / Hail</span>
+                      <span className="text-slate-800">
+                        {rep.wind_speed_mph !== null ? `${rep.wind_speed_mph} mph` : "—"} /{" "}
+                        {rep.hail_size_in !== null ? `${rep.hail_size_in}"` : "—"}
+                      </span>
+                      <span className="text-slate-400">Deaths / Inj.</span>
+                      <span className="text-slate-800">
+                        {rep.deaths ?? "—"} / {rep.injuries ?? "—"}
+                      </span>
+                    </div>
                     <p className="mt-1.5 line-clamp-3 text-slate-700">
                       {rep.summary ?? rep.raw_text}
                     </p>

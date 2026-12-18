@@ -48,12 +48,32 @@ export interface MapStats {
   unmapped_count: number;
 }
 
+export type QaEngine = "planner" | "adk";
+
+export interface AdkToolCall {
+  tool: string;
+  sql?: string;
+  terms?: string[];
+  match_mode?: string;
+  state?: string | null;
+  fts_query?: string;
+  ok?: boolean;
+  row_count?: number;
+  observed_ids_count?: number;
+  report_ids_count?: number;
+  cited_field?: string;
+  not_in_data?: boolean;
+  error?: string;
+  duration_ms?: number;
+}
+
 export interface AskResponse {
   question: string;
   answer: string;
   mode: "analytical" | "retrieval" | "unanswerable";
   not_in_data: boolean;
   planner_used: string;
+  session_id?: string | null;
   query_plan: Record<string, unknown> | null;
   sources: SourceCitation[];
   reports: StormReport[];
@@ -65,6 +85,8 @@ export interface HealthResponse {
   status: string;
   llm_provider: string;
   qa_model: string;
+  agent_model?: string;
+  adk_available?: boolean;
   extract_model: string;
   total_reports: number;
   extracted_reports: number;

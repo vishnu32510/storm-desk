@@ -83,6 +83,8 @@ def describe_scope(filters: QueryFilters, metric: str | None = None) -> str:
     parts: list[str] = []
     if filters.event_types:
         parts.append(f"classified as {'/'.join(filters.event_types)}")
+    if filters.event_type_is_null is True:
+        parts.append("with unspecified event type")
     if filters.tornado_ratings:
         parts.append(f"rated {'/'.join(filters.tornado_ratings)}")
     if filters.min_tornado_rating:
@@ -178,6 +180,8 @@ class ReportQuery:
             else:
                 self.clauses.append(f"r.event_type IN ({ph})")
             self.params.extend(f.event_types)
+        if f.event_type_is_null is True:
+            self.clauses.append("r.event_type IS NULL")
         if f.damaged_categories:
             ph = ", ".join("?" for _ in f.damaged_categories)
             self.clauses.append(

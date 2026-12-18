@@ -105,6 +105,7 @@ class QueryFilters(BaseModel):
     state: str | None = None
     county: str | None = None
     event_types: list[str] = Field(default_factory=list)
+    event_type_is_null: bool | None = None
     damaged_categories: list[str] = Field(default_factory=list)
     tornado_ratings: list[str] = Field(default_factory=list)
     min_tornado_rating: str | None = None
@@ -124,6 +125,7 @@ class QueryFilters(BaseModel):
         """True if any active filter relies on structured columns from records.jsonl."""
         return bool(
             self.event_types
+            or self.event_type_is_null is not None
             or self.damaged_categories
             or self.tornado_ratings
             or self.min_tornado_rating is not None
@@ -203,6 +205,7 @@ Choose ONE mode:
 2. "retrieval": for "show me...", "list...", "find...", "which reports mention...", "what happened in...".
    - Put specific free-text search words/phrases in `filters.text_terms` (avoid generic words like "storm", "report", "show", "damage", "us").
    - For questions about hail (e.g. "what all has hail", "show me hail reports", "how many hail storms"), set `filters.event_types: ["Hail"]` (the SQL layer automatically matches both `event_type = 'Hail'` and any report with a non-null `hail_size_in`).
+   - For questions about "unknown", "unspecified", "unclassified", or "missing" event types (e.g. "death of unknown event", "reports with no event type"), set `filters.event_type_is_null: true` and leave `event_types: []`.
    - Use `text_match_mode`: "all" when all terms must appear (e.g., ["trees", "house"]), or "any" when the user says "or" (e.g., "houses or vehicles").
 3. "unanswerable": if the question asks for information NOT in the NOAA storm reports (insurance carriers, claims paid, policy numbers, deductibles, victim names, future forecasts, repair timelines, etc.). Set `unanswerable_reason` clearly.
 
@@ -217,6 +220,7 @@ Return ONLY valid JSON matching:
     "state": "<Full US state name or null>",
     "county": "<County substring or null>",
     "event_types": [],
+    "event_type_is_null": null,
     "damaged_categories": [],
     "tornado_ratings": [],
     "min_tornado_rating": null,
@@ -368,6 +372,13 @@ def plan_question_heuristic(question: str) -> QueryPlan:
     if hail_thresh:
         filters.min_hail_in = float(hail_thresh.group(1))
 
+    # Unknown / unspecified event_type ("death of unknown event", "reports with no event type")
+    if re.search(
+        r"\b(?:unknown|unspecified|unclassified|missing|null|no)\s+(?:storm\s+|weather\s+)?event(?:\s+type)?s?\b",
+        q_lower,
+    ):
+        filters.event_type_is_null = True
+
     # Determine analytical vs retrieval intent
     wants_total = bool(re.search(r"\b(total|sum|combined|altogether)\b", q_lower))
     wants_max = bool(
@@ -447,6 +458,13 @@ def plan_question_heuristic(question: str) -> QueryPlan:
             filters=filters,
         )
 
+    if filters.event_type_is_null:
+        if re.search(r"\b(death|deaths|fatalit(?:y|ies)|killed|died)\b", q_lower):
+            filters.has_deaths = True
+        if re.search(r"\b(injur(?:y|ies|ed))\b", q_lower):
+            filters.has_injuries = True
+        return QueryPlan(mode="retrieval", filters=filters)
+
     # Retrieval mode ("show me...", "which reports mention...", etc.)
     # Extract event_types only when explicitly named as storm type and not as pure free-text search
     filters.event_types = _extract_event_types(q_lower)
@@ -492,8 +510,12 @@ def _sanitize_plan(plan: QueryPlan) -> QueryPlan:
     valid_ef = set(TORNADO_RATINGS)
 
     plan.filters.state = _normalize_state(plan.filters.state)
+    raw_events = plan.filters.event_types
+    null_tokens = {"unknown", "unspecified", "unclassified", "none", "null", "missing"}
+    if any(e.strip().lower() in null_tokens for e in raw_events):
+        plan.filters.event_type_is_null = True
     plan.filters.event_types = [
-        valid_events[e.lower()] for e in plan.filters.event_types if e.lower() in valid_events
+        valid_events[e.lower()] for e in raw_events if e.lower() in valid_events
     ]
     plan.filters.damaged_categories = [
         valid_damaged[d.lower()] for d in plan.filters.damaged_categories if d.lower() in valid_damaged

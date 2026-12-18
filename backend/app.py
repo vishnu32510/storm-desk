@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
@@ -31,6 +31,7 @@ from backend.db import (
     serialize_report_row,
 )
 from backend.qa import answer_question
+from backend.qa.adk_agent import StormDeskADKService
 
 load_dotenv()
 
@@ -44,6 +45,8 @@ FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 
 class AskRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=500)
+    engine: Literal["planner", "adk"] = "planner"
+    session_id: str | None = Field(default=None, max_length=100)
 
 
 def create_app(
@@ -69,6 +72,7 @@ def create_app(
         app.state.csv_path = csv_path
         app.state.jsonl_path = jsonl_path
         app.state.metrics_path = resolved_metrics
+        app.state.adk_service = StormDeskADKService()
         yield
 
     app = FastAPI(
@@ -93,10 +97,13 @@ def create_app(
             stats = get_db_stats(conn)
         finally:
             conn.close()
+        adk_ready = bool(os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("GOOGLE_API_KEY", "").strip())
         return {
             "status": "ok",
             "llm_provider": os.getenv("LLM_PROVIDER", "gemini"),
             "qa_model": os.getenv("GEMINI_QA_MODEL") or os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite"),
+            "agent_model": app.state.adk_service.model,
+            "adk_available": adk_ready,
             "extract_model": os.getenv("GEMINI_EXTRACT_MODEL") or os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
             **stats,
         }
@@ -110,12 +117,36 @@ def create_app(
             conn.close()
 
     @app.post("/api/ask")
-    def ask(payload: AskRequest) -> dict[str, Any]:
+    async def ask(payload: AskRequest) -> dict[str, Any]:
+        if payload.engine == "adk":
+            try:
+                return await app.state.adk_service.ask(
+                    app.state.db_path,
+                    payload.question,
+                    session_id=payload.session_id,
+                )
+            except Exception as exc:
+                # Seamless fallback to deterministic planner if Gemini/ADK is unavailable
+                conn = get_connection(app.state.db_path)
+                try:
+                    fallback = answer_question(conn, payload.question)
+                finally:
+                    conn.close()
+                fallback["planner_used"] = f"{fallback['planner_used']} (ADK fallback)"
+                fallback["session_id"] = payload.session_id
+                fallback.setdefault("stats", {})["adk_fallback_reason"] = str(exc)[:200]
+                return fallback
+
         conn = get_connection(app.state.db_path)
         try:
             return answer_question(conn, payload.question)
         finally:
             conn.close()
+
+    @app.delete("/api/sessions/{session_id}")
+    async def clear_session(session_id: str) -> dict[str, Any]:
+        await app.state.adk_service.delete_session(session_id)
+        return {"status": "cleared", "session_id": session_id}
 
     @app.get("/api/reports")
     def list_reports(

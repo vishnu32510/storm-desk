@@ -398,3 +398,106 @@ def test_metrics_jsonl_ingested_into_sqlite_and_served(tmp_path: Path) -> None:
         spa = client.get("/metrics")
         assert spa.status_code == 200
         assert "Storm Desk" in spa.text
+
+
+def test_unknown_event_type_null_filter(test_db: tuple[Path, Path]) -> None:
+    _, db_path = test_db
+    conn = get_connection(db_path)
+    try:
+        # Insert an extracted row with event_type=NULL and deaths=1 (like SD-0091)
+        conn.execute(
+            "UPDATE reports SET has_extracted = 1, event_type = NULL, deaths = 1, "
+            "deaths_quote = 'A man was found dead' WHERE id = 'SD-0091'"
+        )
+        conn.commit()
+
+        res = answer_question(conn, "death of unknown event", use_llm=False)
+        assert res["not_in_data"] is False
+        assert [r["id"] for r in res["reports"]] == ["SD-0091"]
+        assert res["sources"][0]["field"] == "deaths"
+        assert res["sources"][0]["quote"] == "A man was found dead"
+    finally:
+        conn.close()
+
+
+def test_adk_readonly_sql_sandbox_blocks_writes(test_db: tuple[Path, Path]) -> None:
+    from backend.qa.adk_agent import open_readonly_connection, validate_readonly_sql
+
+    _, db_path = test_db
+    for bad_sql in [
+        "DELETE FROM reports",
+        "DROP TABLE reports",
+        "UPDATE reports SET deaths = 99",
+        "INSERT INTO meta VALUES ('x', 'y')",
+        "PRAGMA table_info(reports)",
+        "SELECT 1; DELETE FROM reports",
+    ]:
+        with pytest.raises(ValueError):
+            validate_readonly_sql(bad_sql)
+
+    # Even if someone bypassed string validation, C-level SQLite authorizer denies writes
+    ro_conn = open_readonly_connection(db_path)
+    try:
+        assert ro_conn.execute("SELECT COUNT(*) FROM reports").fetchone()[0] == 300
+        with pytest.raises(Exception):
+            ro_conn.execute("DELETE FROM reports WHERE id = 'SD-0001'")
+    finally:
+        ro_conn.close()
+
+
+def test_adk_tools_and_session_endpoints(test_db: tuple[Path, Path]) -> None:
+    from backend.qa.adk_agent import (
+        _TurnContext,
+        _build_grounding_from_sqlite,
+        _turn_ctx_var,
+        run_readonly_sql,
+        search_reports_fts,
+        select_citations,
+    )
+
+    jsonl_path, db_path = test_db
+    ctx = _TurnContext(db_path=db_path)
+    token = _turn_ctx_var.set(ctx)
+    try:
+        sql_res = run_readonly_sql("SELECT id, deaths FROM reports WHERE deaths > 0 ORDER BY deaths DESC")
+        assert sql_res["ok"] is True
+        assert sql_res["rows"][0]["id"] == "SD-0033"
+
+        bad_res = run_readonly_sql("DROP TABLE reports")
+        assert bad_res["ok"] is False
+
+        fts_res = search_reports_fts(["crane", "collapse"], match_mode="all")
+        assert fts_res["ok"] is True
+        assert any(m["id"] == "SD-0033" for m in fts_res["matches"])
+
+        sel_res = select_citations(["SD-0033"], cited_field="deaths", not_in_data=False)
+        assert sel_res["ok"] is True
+        assert ctx.selected_report_ids == ["SD-0033"]
+
+        citations, serialized, _ = _build_grounding_from_sqlite(db_path, ["SD-0033"], "deaths", [])
+        assert len(citations) == 1
+        assert citations[0].quote == "leading to two fatalities"
+        assert serialized[0]["id"] == "SD-0033"
+    finally:
+        _turn_ctx_var.reset(token)
+
+    app = create_app(csv_path=REAL_CSV, jsonl_path=jsonl_path, db_path=db_path)
+    with TestClient(app) as client:
+        # Guardrail refusal works in ADK engine without external network call
+        res = client.post(
+            "/api/ask",
+            json={
+                "question": "Which insurance carrier paid the most claims?",
+                "engine": "adk",
+                "session_id": "test-session-1",
+            },
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["not_in_data"] is True
+        assert body["mode"] == "unanswerable"
+        assert body["session_id"] == "test-session-1"
+
+        cleared = client.delete("/api/sessions/test-session-1")
+        assert cleared.status_code == 200
+        assert cleared.json()["status"] == "cleared"

@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
+  Bot,
   Calculator,
   ChevronDown,
   ChevronUp,
   FileSearch,
   Quote,
 } from "lucide-react";
-import type { AskResponse, SourceCitation } from "../types";
+import type { AdkToolCall, AskResponse, SourceCitation } from "../types";
 
 interface AnswerCardProps {
   response: AskResponse;
@@ -33,23 +34,34 @@ export function AnswerCard({
     : response.sources.slice(0, INITIAL_SOURCES);
   const hiddenCount = Math.max(0, response.sources.length - INITIAL_SOURCES);
 
+  const isAdk = response.query_plan?.engine === "adk";
+  const adkToolCalls = isAdk
+    ? ((response.query_plan?.tool_calls as AdkToolCall[] | undefined) ?? [])
+    : [];
+
   const badge = response.not_in_data
     ? {
         label: "Not in the Data",
         cls: "bg-amber-100 text-amber-900 border-amber-200",
         Icon: AlertTriangle,
       }
-    : response.mode === "analytical"
+    : isAdk
       ? {
-          label: "Deterministic Calculation",
-          cls: "bg-emerald-100 text-emerald-900 border-emerald-200",
-          Icon: Calculator,
+          label: "ADK SQL Agent",
+          cls: "bg-indigo-100 text-indigo-900 border-indigo-200",
+          Icon: Bot,
         }
-      : {
-          label: "Full-Text Search",
-          cls: "bg-blue-100 text-blue-900 border-blue-200",
-          Icon: FileSearch,
-        };
+      : response.mode === "analytical"
+        ? {
+            label: "Deterministic Calculation",
+            cls: "bg-emerald-100 text-emerald-900 border-emerald-200",
+            Icon: Calculator,
+          }
+        : {
+            label: "Full-Text Search",
+            cls: "bg-blue-100 text-blue-900 border-blue-200",
+            Icon: FileSearch,
+          };
 
   const BadgeIcon = badge.Icon;
 
@@ -70,7 +82,7 @@ export function AnswerCard({
             {badge.label}
           </span>
           <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600">
-            Planner: {response.planner_used}
+            {isAdk ? "Agent" : "Planner"}: {response.planner_used}
           </span>
         </div>
 
@@ -151,12 +163,65 @@ export function AnswerCard({
 
       {showPlan && response.query_plan && (
         <div className="mt-4 rounded-lg border border-slate-200 bg-slate-900 p-3 text-xs text-slate-100">
-          <div className="mb-1.5 font-semibold text-slate-300">
-            Structured Query Plan (executed deterministically in SQLite/FTS5)
-          </div>
-          <pre className="overflow-x-auto font-mono text-[11px] leading-relaxed">
-            {JSON.stringify(response.query_plan, null, 2)}
-          </pre>
+          {isAdk ? (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-300">
+                <span>
+                  Google ADK Tool Trace (read-only sandboxed SQLite + FTS5)
+                </span>
+                <span className="font-mono text-[11px] font-normal text-slate-400">
+                  {adkToolCalls.length} tool{" "}
+                  {adkToolCalls.length === 1 ? "call" : "calls"} ·{" "}
+                  {String(response.query_plan.elapsed_ms ?? "")} ms
+                </span>
+              </div>
+              {adkToolCalls.map((call, i) => (
+                <div
+                  key={i}
+                  className="rounded border border-slate-700/80 bg-slate-950/70 p-2.5"
+                >
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="font-mono font-semibold text-indigo-300">
+                      {i + 1}. {call.tool}
+                    </span>
+                    <span className="font-mono text-slate-400">
+                      {call.tool === "run_readonly_sql" &&
+                        `${call.row_count ?? 0} rows · ${call.duration_ms ?? 0} ms`}
+                      {call.tool === "search_reports_fts" &&
+                        `${call.row_count ?? 0} matches · ${call.duration_ms ?? 0} ms`}
+                      {call.tool === "select_citations" &&
+                        `${call.report_ids_count ?? 0} cited · field=${call.cited_field ?? "auto"}`}
+                    </span>
+                  </div>
+                  {call.sql && (
+                    <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-[11px] text-emerald-300">
+                      {call.sql}
+                    </pre>
+                  )}
+                  {call.fts_query && (
+                    <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-[11px] text-sky-300">
+                      FTS5 MATCH: {call.fts_query}
+                      {call.state ? ` (state=${call.state})` : ""}
+                    </pre>
+                  )}
+                  {call.error && (
+                    <div className="mt-1 font-mono text-[11px] text-amber-300">
+                      Error (auto-repaired): {call.error}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <>
+              <div className="mb-1.5 font-semibold text-slate-300">
+                Structured Query Plan (executed deterministically in SQLite/FTS5)
+              </div>
+              <pre className="overflow-x-auto font-mono text-[11px] leading-relaxed">
+                {JSON.stringify(response.query_plan, null, 2)}
+              </pre>
+            </>
+          )}
         </div>
       )}
     </section>

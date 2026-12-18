@@ -7,6 +7,7 @@ interface ReportsTableProps {
   reports: StormReport[];
   selectedReportId: string | null;
   onSelectReport: (report: StormReport) => void;
+  heightClass?: string;
 }
 
 type SortKey =
@@ -17,12 +18,14 @@ type SortKey =
   | "property_damage_usd"
   | "wind_speed_mph"
   | "hail_size_in"
-  | "deaths";
+  | "deaths"
+  | "injuries";
 
 export function ReportsTable({
   reports,
   selectedReportId,
   onSelectReport,
+  heightClass = "h-[520px]",
 }: ReportsTableProps) {
   // null preserves backend relevance/metric rank order until the user clicks a column header
   const [sortKey, setSortKey] = useState<SortKey | null>(null);
@@ -42,6 +45,7 @@ export function ReportsTable({
           key === "wind_speed_mph" ||
           key === "hail_size_in" ||
           key === "deaths" ||
+          key === "injuries" ||
           key === "date"
           ? "desc"
           : "asc"
@@ -80,7 +84,7 @@ export function ReportsTable({
   };
 
   return (
-    <div className="flex h-[520px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+    <div className={`flex ${heightClass} flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm`}>
       <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-2.5">
         <h2 className="text-sm font-semibold text-slate-800">
           Matching Reports{" "}
@@ -153,7 +157,16 @@ export function ReportsTable({
                     onClick={() => toggleSort("wind_speed_mph")}
                     className="inline-flex items-center gap-1 hover:text-slate-800"
                   >
-                    Wind / Hail <SortIcon col="wind_speed_mph" />
+                    Wind <SortIcon col="wind_speed_mph" />
+                  </button>
+                </th>
+                <th className="px-3 py-2.5 text-right">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort("hail_size_in")}
+                    className="inline-flex items-center gap-1 hover:text-slate-800"
+                  >
+                    Hail <SortIcon col="hail_size_in" />
                   </button>
                 </th>
                 <th className="px-3 py-2.5 text-center">
@@ -162,7 +175,16 @@ export function ReportsTable({
                     onClick={() => toggleSort("deaths")}
                     className="inline-flex items-center gap-1 hover:text-slate-800"
                   >
-                    D / I <SortIcon col="deaths" />
+                    Deaths <SortIcon col="deaths" />
+                  </button>
+                </th>
+                <th className="px-3 py-2.5 text-center">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort("injuries")}
+                    className="inline-flex items-center gap-1 hover:text-slate-800"
+                  >
+                    Injuries <SortIcon col="injuries" />
                   </button>
                 </th>
                 <th className="px-2 py-2.5 text-center">Map</th>
@@ -205,20 +227,25 @@ export function ReportsTable({
                           {rep.tornado_rating ? ` (${rep.tornado_rating})` : ""}
                         </span>
                       ) : (
-                        <span className="text-slate-400">Not extracted</span>
+                        <span className="text-slate-400">
+                          {rep.has_extracted ? "Unspecified" : "Not extracted"}
+                        </span>
                       )}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2.5 text-right font-medium text-slate-800">
                       {formatUsd(rep.property_damage_usd)}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2.5 text-right text-slate-600">
-                      {rep.wind_speed_mph !== null ? `${rep.wind_speed_mph} mph` : ""}
-                      {rep.wind_speed_mph !== null && rep.hail_size_in !== null ? " · " : ""}
-                      {rep.hail_size_in !== null ? `${rep.hail_size_in}" hail` : ""}
-                      {rep.wind_speed_mph === null && rep.hail_size_in === null ? "—" : ""}
+                      {rep.wind_speed_mph !== null ? `${rep.wind_speed_mph} mph` : "—"}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-right text-slate-600">
+                      {rep.hail_size_in !== null ? `${rep.hail_size_in}"` : "—"}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2.5 text-center text-slate-600">
-                      {rep.deaths ?? "—"} / {rep.injuries ?? "—"}
+                      {rep.deaths ?? "—"}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2.5 text-center text-slate-600">
+                      {rep.injuries ?? "—"}
                     </td>
                     <td className="px-2 py-2.5 text-center">
                       {hasCoords ? (

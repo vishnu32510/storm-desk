@@ -37,6 +37,7 @@ class AskResponse(ExecutionResult):
     question: str
     mode: Literal["analytical", "retrieval", "unanswerable"]
     planner_used: str
+    session_id: str | None = None
     query_plan: dict[str, Any] | None = None
 
 

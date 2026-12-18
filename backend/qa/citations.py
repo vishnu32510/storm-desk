@@ -56,11 +56,30 @@ def _term_variants(term: str) -> list[str]:
     return variants
 
 
+def _sentence_spans(raw_text: str) -> list[tuple[int, int]]:
+    """Split text into verbatim sentence spans without breaking on decimals or a.m./p.m."""
+    spans: list[tuple[int, int]] = []
+    start = 0
+    n = len(raw_text)
+    for m in re.finditer(r"(?:\n+|(?<!\d)[.!?](?=\s+[A-Z0-9\"'(]|$))", raw_text):
+        end = m.end()
+        # Avoid breaking inside common abbreviations like "a.m.", "p.m.", "St.", "Mr."
+        prefix = raw_text[max(start, m.start() - 4) : end].lower()
+        if re.search(r"(?:^|\s)(?:a\.|p\.|a\.m\.|p\.m\.|st\.|dr\.|mr\.|mrs\.|mt\.)$", prefix):
+            continue
+        if raw_text[start:end].strip():
+            spans.append((start, end))
+        start = end
+    if start < n and raw_text[start:n].strip():
+        spans.append((start, n))
+    return spans
+
+
 def extract_verbatim_snippet(raw_text: str, terms: list[str]) -> str:
     """Return an exact verbatim sentence/span from `raw_text` containing one of `terms`."""
     if not raw_text:
         return ""
-    spans = [m.span() for m in re.finditer(r"[^\n.!?]+[.!?]?", raw_text)]
+    spans = _sentence_spans(raw_text)
     if not spans:
         return raw_text[:200]
 
