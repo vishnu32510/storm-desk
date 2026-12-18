@@ -29,3 +29,7 @@ This file records prompts given to the AI coding agent during Storm Desk develop
 ## Phase 7: Deterministic Unit-Conversion Verification
 - **Prompt 7:** Questioned whether extraction-time unit conversions (`$500 thousand`, `$2.5 million`, `knots × 1.15`, hail size words) should rely on AI math, and asked to add deterministic Python verification for all 3 in `extraction/validator.py`.
 - **Human review / correction:** Added deterministic parsers & exact-match checks in `extraction/validator.py` for `knots × 1.15` (and `mph`), dollar unit multipliers (`K`/`thousand`, `M`/`million`, `B`/`billion`, plus multi-figure sums like `SD-0056`), and the NOAA hail-size lookup table (`pea`..`DVD` + decimal/fractional inches), verified with unit tests and existing `records.jsonl`.
+
+## Phase 8: Extraction Telemetry (`extraction_runs.jsonl` → SQLite → `/metrics`)
+- **Prompt 8:** Asked for separate batch-timing & token telemetry inspired by `acep` jobs (`prompt_sha256`, `response_id`, `thoughts_tokens`, `retry_details`, `rows_per_sec`), loaded from git-tracked `extraction_runs.jsonl` into SQLite on startup and exposed via `/api/metrics` + a dedicated `/metrics` UI page.
+- **Human review / correction:** Kept `records.jsonl` untouched for auto-scoring, added `extraction_runs` & `extraction_batches` SQLite tables in `backend/db.py`, exposed `GET /api/metrics` and SPA `/metrics` in `backend/app.py`, and built `MetricsPage.tsx` (KPI cards, inline batch latency bars, token breakdown, and deterministic validator retry audit log).

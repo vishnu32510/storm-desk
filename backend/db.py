@@ -87,6 +87,58 @@ CREATE VIRTUAL TABLE IF NOT EXISTS reports_fts USING fts5(
     summary,
     tokenize = 'porter unicode61'
 );
+
+CREATE TABLE IF NOT EXISTS extraction_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    prompt_sha256 TEXT,
+    processed_reports INTEGER NOT NULL,
+    total_valid_in_jsonl INTEGER NOT NULL,
+    failed_count INTEGER NOT NULL DEFAULT 0,
+    failed_ids_json TEXT NOT NULL DEFAULT '[]',
+    failed_errors_json TEXT NOT NULL DEFAULT '{}',
+    total_retries INTEGER NOT NULL DEFAULT 0,
+    total_duration_s REAL NOT NULL,
+    avg_batch_duration_s REAL NOT NULL,
+    avg_seconds_per_report REAL NOT NULL,
+    rows_per_sec REAL NOT NULL DEFAULT 0,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    thoughts_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    completed_at_utc TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS extraction_batches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    batch_index INTEGER NOT NULL,
+    total_batches INTEGER NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    prompt_sha256 TEXT,
+    response_id TEXT,
+    report_ids_json TEXT NOT NULL DEFAULT '[]',
+    batch_size INTEGER NOT NULL,
+    llm_duration_s REAL NOT NULL,
+    total_batch_duration_s REAL NOT NULL,
+    rows_per_sec REAL NOT NULL DEFAULT 0,
+    retry_count INTEGER NOT NULL DEFAULT 0,
+    retry_details_json TEXT NOT NULL DEFAULT '[]',
+    valid_count INTEGER NOT NULL,
+    failed_ids_json TEXT NOT NULL DEFAULT '[]',
+    warning_count INTEGER NOT NULL DEFAULT 0,
+    batch_error TEXT,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    thoughts_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    completed_at_utc TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_batches_run_id ON extraction_batches(run_id);
 """
 
 
@@ -102,13 +154,19 @@ def _parse_coord(raw: str | None) -> float | None:
         return None
 
 
-def _source_fingerprint(csv_path: Path, jsonl_path: Path) -> str:
-    csv_stat = csv_path.stat()
-    jsonl_sig = "missing"
-    if jsonl_path.exists():
-        js = jsonl_path.stat()
-        jsonl_sig = f"{js.st_size}:{int(js.st_mtime_ns)}"
-    return f"csv={csv_stat.st_size}:{int(csv_stat.st_mtime_ns)}|jsonl={jsonl_sig}"
+def _file_sig(path: Path | None) -> str:
+    if path is None or not path.exists():
+        return "missing"
+    st = path.stat()
+    return f"{st.st_size}:{int(st.st_mtime_ns)}"
+
+
+def _source_fingerprint(csv_path: Path, jsonl_path: Path, metrics_path: Path | None = None) -> str:
+    return (
+        f"csv={_file_sig(csv_path)}|"
+        f"jsonl={_file_sig(jsonl_path)}|"
+        f"metrics={_file_sig(metrics_path)}"
+    )
 
 
 def _load_records_jsonl(jsonl_path: Path) -> dict[str, StormRecord]:
@@ -139,12 +197,14 @@ def init_db(
     jsonl_path: Path,
     db_path: Path,
     force_rebuild: bool = False,
+    metrics_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Build or refresh the SQLite + FTS5 database from storm_reports.csv and records.jsonl."""
+    """Build or refresh SQLite + FTS5 from storm_reports.csv, records.jsonl, and extraction_runs.jsonl."""
     if not csv_path.exists():
         raise FileNotFoundError(f"Missing required CSV dataset: {csv_path}")
 
-    fingerprint = _source_fingerprint(csv_path, jsonl_path)
+    resolved_metrics = metrics_path if metrics_path is not None else jsonl_path.parent / "extraction_runs.jsonl"
+    fingerprint = _source_fingerprint(csv_path, jsonl_path, resolved_metrics)
     conn = get_connection(db_path)
     try:
         if not force_rebuild:
@@ -157,12 +217,14 @@ def init_db(
             except sqlite3.OperationalError:
                 pass
 
-        # Rebuild cleanly so deletions/edits in records.jsonl always stay in sync
+        # Rebuild cleanly so deletions/edits in records.jsonl or extraction_runs.jsonl stay in sync
         conn.executescript(
             """
             DROP TABLE IF EXISTS report_damaged;
             DROP TABLE IF EXISTS reports_fts;
             DROP TABLE IF EXISTS reports;
+            DROP TABLE IF EXISTS extraction_batches;
+            DROP TABLE IF EXISTS extraction_runs;
             DROP TABLE IF EXISTS meta;
             """
         )
@@ -271,6 +333,8 @@ def init_db(
                     (rid, row["state"], row["county"], row["text"], summary_for_fts),
                 )
 
+            _ingest_metrics_jsonl(conn, resolved_metrics)
+
             conn.execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('source_fingerprint', ?)",
                 (fingerprint,),
@@ -279,6 +343,210 @@ def init_db(
         return get_db_stats(conn)
     finally:
         conn.close()
+
+
+def _ingest_metrics_jsonl(conn: sqlite3.Connection, metrics_path: Path) -> None:
+    """Load append-only extraction_runs.jsonl entries into SQLite for fast SQL & API queries."""
+    if not metrics_path.exists():
+        return
+    with metrics_path.open("r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            kind = entry.get("type")
+            if kind == "run_summary":
+                usage = entry.get("total_tokens") or {}
+                failed_ids = entry.get("failed_ids") or []
+                conn.execute(
+                    """
+                    INSERT INTO extraction_runs (
+                        run_id, provider, model, prompt_sha256,
+                        processed_reports, total_valid_in_jsonl,
+                        failed_count, failed_ids_json, failed_errors_json,
+                        total_retries, total_duration_s, avg_batch_duration_s,
+                        avg_seconds_per_report, rows_per_sec,
+                        prompt_tokens, completion_tokens, thoughts_tokens, total_tokens,
+                        completed_at_utc
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(entry.get("run_id") or ""),
+                        str(entry.get("provider") or ""),
+                        str(entry.get("model") or ""),
+                        entry.get("prompt_sha256"),
+                        int(entry.get("processed_reports") or 0),
+                        int(entry.get("total_valid_in_jsonl") or 0),
+                        len(failed_ids),
+                        json.dumps(failed_ids),
+                        json.dumps(entry.get("failed_errors") or {}),
+                        int(entry.get("total_retries") or 0),
+                        float(entry.get("total_duration_s") or 0.0),
+                        float(entry.get("avg_batch_duration_s") or 0.0),
+                        float(entry.get("avg_seconds_per_report") or 0.0),
+                        float(entry.get("rows_per_sec") or 0.0),
+                        int(usage.get("prompt_tokens") or 0),
+                        int(usage.get("completion_tokens") or 0),
+                        int(usage.get("thoughts_tokens") or 0),
+                        int(usage.get("total_tokens") or 0),
+                        str(entry.get("completed_at_utc") or ""),
+                    ),
+                )
+            elif kind == "batch":
+                usage = entry.get("usage") or {}
+                conn.execute(
+                    """
+                    INSERT INTO extraction_batches (
+                        run_id, batch_index, total_batches, provider, model,
+                        prompt_sha256, response_id, report_ids_json, batch_size,
+                        llm_duration_s, total_batch_duration_s, rows_per_sec,
+                        retry_count, retry_details_json, valid_count,
+                        failed_ids_json, warning_count, batch_error,
+                        prompt_tokens, completion_tokens, thoughts_tokens, total_tokens,
+                        completed_at_utc
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(entry.get("run_id") or ""),
+                        int(entry.get("batch_index") or 0),
+                        int(entry.get("total_batches") or 0),
+                        str(entry.get("provider") or ""),
+                        str(entry.get("model") or ""),
+                        entry.get("prompt_sha256"),
+                        entry.get("response_id"),
+                        json.dumps(entry.get("report_ids") or []),
+                        int(entry.get("batch_size") or 0),
+                        float(entry.get("llm_duration_s") or 0.0),
+                        float(entry.get("total_batch_duration_s") or 0.0),
+                        float(entry.get("rows_per_sec") or 0.0),
+                        int(entry.get("retry_count") or 0),
+                        json.dumps(entry.get("retry_details") or []),
+                        int(entry.get("valid_count") or 0),
+                        json.dumps(entry.get("failed_ids") or []),
+                        int(entry.get("warning_count") or 0),
+                        entry.get("batch_error"),
+                        int(usage.get("prompt_tokens") or 0),
+                        int(usage.get("completion_tokens") or 0),
+                        int(usage.get("thoughts_tokens") or 0),
+                        int(usage.get("total_tokens") or 0),
+                        str(entry.get("completed_at_utc") or ""),
+                    ),
+                )
+
+
+def get_extraction_metrics(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Return SQL-aggregated extraction telemetry for GET /api/metrics."""
+    db_stats = get_db_stats(conn)
+    run_rows = conn.execute(
+        "SELECT * FROM extraction_runs ORDER BY id DESC"
+    ).fetchall()
+    batch_rows = conn.execute(
+        "SELECT * FROM extraction_batches ORDER BY id ASC"
+    ).fetchall()
+
+    runs = [
+        {
+            "run_id": r["run_id"],
+            "provider": r["provider"],
+            "model": r["model"],
+            "prompt_sha256": r["prompt_sha256"],
+            "processed_reports": r["processed_reports"],
+            "total_valid_in_jsonl": r["total_valid_in_jsonl"],
+            "failed_count": r["failed_count"],
+            "failed_ids": json.loads(r["failed_ids_json"]),
+            "failed_errors": json.loads(r["failed_errors_json"]),
+            "total_retries": r["total_retries"],
+            "total_duration_s": r["total_duration_s"],
+            "avg_batch_duration_s": r["avg_batch_duration_s"],
+            "avg_seconds_per_report": r["avg_seconds_per_report"],
+            "rows_per_sec": r["rows_per_sec"],
+            "usage": {
+                "prompt_tokens": r["prompt_tokens"],
+                "completion_tokens": r["completion_tokens"],
+                "thoughts_tokens": r["thoughts_tokens"],
+                "total_tokens": r["total_tokens"],
+            },
+            "completed_at_utc": r["completed_at_utc"],
+        }
+        for r in run_rows
+    ]
+
+    batches = [
+        {
+            "run_id": b["run_id"],
+            "batch_index": b["batch_index"],
+            "total_batches": b["total_batches"],
+            "provider": b["provider"],
+            "model": b["model"],
+            "prompt_sha256": b["prompt_sha256"],
+            "response_id": b["response_id"],
+            "report_ids": json.loads(b["report_ids_json"]),
+            "batch_size": b["batch_size"],
+            "llm_duration_s": b["llm_duration_s"],
+            "total_batch_duration_s": b["total_batch_duration_s"],
+            "rows_per_sec": b["rows_per_sec"],
+            "retry_count": b["retry_count"],
+            "retry_details": json.loads(b["retry_details_json"]),
+            "valid_count": b["valid_count"],
+            "failed_ids": json.loads(b["failed_ids_json"]),
+            "warning_count": b["warning_count"],
+            "batch_error": b["batch_error"],
+            "usage": {
+                "prompt_tokens": b["prompt_tokens"],
+                "completion_tokens": b["completion_tokens"],
+                "thoughts_tokens": b["thoughts_tokens"],
+                "total_tokens": b["total_tokens"],
+            },
+            "completed_at_utc": b["completed_at_utc"],
+        }
+        for b in batch_rows
+    ]
+
+    agg = conn.execute(
+        """
+        SELECT
+            COUNT(*) AS total_batches,
+            COALESCE(SUM(total_batch_duration_s), 0) AS sum_batch_s,
+            COALESCE(AVG(llm_duration_s), 0) AS avg_llm_s,
+            COALESCE(MAX(total_batch_duration_s), 0) AS max_batch_s,
+            COALESCE(MIN(total_batch_duration_s), 0) AS min_batch_s,
+            COALESCE(SUM(retry_count), 0) AS sum_retries,
+            COALESCE(SUM(warning_count), 0) AS sum_warnings,
+            COALESCE(SUM(prompt_tokens), 0) AS sum_prompt_tokens,
+            COALESCE(SUM(completion_tokens), 0) AS sum_completion_tokens,
+            COALESCE(SUM(thoughts_tokens), 0) AS sum_thoughts_tokens,
+            COALESCE(SUM(total_tokens), 0) AS sum_total_tokens
+        FROM extraction_batches
+        """
+    ).fetchone()
+
+    return {
+        "dataset": db_stats,
+        "has_metrics": bool(runs or batches),
+        "latest_run": runs[0] if runs else None,
+        "summary": {
+            "total_runs": len(runs),
+            "total_batches": int(agg["total_batches"] or 0),
+            "total_batch_time_s": round(float(agg["sum_batch_s"] or 0.0), 2),
+            "avg_llm_s": round(float(agg["avg_llm_s"] or 0.0), 2),
+            "min_batch_s": round(float(agg["min_batch_s"] or 0.0), 2),
+            "max_batch_s": round(float(agg["max_batch_s"] or 0.0), 2),
+            "total_retries": int(agg["sum_retries"] or 0),
+            "total_warnings": int(agg["sum_warnings"] or 0),
+            "usage": {
+                "prompt_tokens": int(agg["sum_prompt_tokens"] or 0),
+                "completion_tokens": int(agg["sum_completion_tokens"] or 0),
+                "thoughts_tokens": int(agg["sum_thoughts_tokens"] or 0),
+                "total_tokens": int(agg["sum_total_tokens"] or 0),
+            },
+        },
+        "runs": runs,
+        "batches": batches,
+    }
 
 
 def get_db_stats(conn: sqlite3.Connection) -> dict[str, Any]:

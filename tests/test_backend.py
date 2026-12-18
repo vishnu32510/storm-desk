@@ -307,3 +307,92 @@ def test_uses_extracted_fields_flag() -> None:
     assert QueryFilters(has_deaths=True).uses_extracted_fields() is True
     assert QueryPlan(mode="analytical", operation="count", metric="reports").uses_extracted_fields() is False
     assert QueryPlan(mode="analytical", operation="sum", metric="deaths").uses_extracted_fields() is True
+
+
+def test_metrics_jsonl_ingested_into_sqlite_and_served(tmp_path: Path) -> None:
+    jsonl_path = tmp_path / "records.jsonl"
+    jsonl_path.write_text(json.dumps(_sample_records()[0]) + "\n", encoding="utf-8")
+    metrics_path = tmp_path / "extraction_runs.jsonl"
+    metrics_entries = [
+        {
+            "type": "batch",
+            "run_id": "20261218T180000Z",
+            "batch_index": 1,
+            "total_batches": 1,
+            "provider": "gemini",
+            "model": "gemini-4-helium",
+            "prompt_sha256": "abc123def456",
+            "response_id": "resp-1",
+            "report_ids": ["SD-0001"],
+            "batch_size": 1,
+            "llm_duration_s": 2.1,
+            "total_batch_duration_s": 2.15,
+            "rows_per_sec": 0.465,
+            "retry_count": 1,
+            "retry_details": [
+                {
+                    "report_id": "SD-0001",
+                    "attempt": 1,
+                    "trigger_errors": ["quote capitalization mismatch"],
+                    "resolved": True,
+                }
+            ],
+            "valid_count": 1,
+            "failed_ids": [],
+            "warning_count": 0,
+            "batch_error": None,
+            "usage": {
+                "prompt_tokens": 1200,
+                "completion_tokens": 300,
+                "thoughts_tokens": 150,
+                "total_tokens": 1650,
+            },
+            "completed_at_utc": "2026-12-18T18:00:02Z",
+        },
+        {
+            "type": "run_summary",
+            "run_id": "20261218T180000Z",
+            "provider": "gemini",
+            "model": "gemini-4-helium",
+            "prompt_sha256": "abc123def456",
+            "processed_reports": 1,
+            "total_valid_in_jsonl": 1,
+            "failed_ids": [],
+            "failed_errors": {},
+            "total_retries": 1,
+            "total_duration_s": 2.15,
+            "avg_batch_duration_s": 2.15,
+            "avg_seconds_per_report": 2.15,
+            "rows_per_sec": 0.465,
+            "total_tokens": {
+                "prompt_tokens": 1200,
+                "completion_tokens": 300,
+                "thoughts_tokens": 150,
+                "total_tokens": 1650,
+            },
+            "completed_at_utc": "2026-12-18T18:00:02Z",
+        },
+    ]
+    metrics_path.write_text("\n".join(json.dumps(e) for e in metrics_entries) + "\n", encoding="utf-8")
+    db_path = tmp_path / "storm_desk.db"
+
+    app = create_app(
+        csv_path=REAL_CSV,
+        jsonl_path=jsonl_path,
+        db_path=db_path,
+        metrics_path=metrics_path,
+    )
+    with TestClient(app) as client:
+        res = client.get("/api/metrics")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["has_metrics"] is True
+        assert body["latest_run"]["model"] == "gemini-4-helium"
+        assert body["summary"]["total_retries"] == 1
+        assert body["summary"]["usage"]["thoughts_tokens"] == 150
+        assert len(body["batches"]) == 1
+        assert body["batches"][0]["retry_details"][0]["resolved"] is True
+
+        spa = client.get("/metrics")
+        assert spa.status_code == 200
+        assert "Storm Desk" in spa.text

@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useState } from "react";
-import { CloudLightning, Loader2, RotateCcw, Search, ShieldCheck } from "lucide-react";
+import { Activity, CloudLightning, Loader2, RotateCcw, Search, ShieldCheck } from "lucide-react";
 import { AnswerCard } from "./components/AnswerCard";
+import { MetricsPage } from "./components/MetricsPage";
 import { ReportDrawer } from "./components/ReportDrawer";
 import { ReportsTable } from "./components/ReportsTable";
 import { StormMap } from "./components/StormMap";
@@ -32,10 +33,24 @@ const SAMPLE_QUESTIONS: Array<{ label: string; question: string }> = [
 ];
 
 export default function App() {
+  const [route, setRoute] = useState<string>(() => window.location.pathname);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [question, setQuestion] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const navigate = (path: string) => {
+    if (window.location.pathname !== path) {
+      window.history.pushState({}, "", path);
+    }
+    setRoute(path);
+  };
+
+  useEffect(() => {
+    const onPop = () => setRoute(window.location.pathname);
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
 
   const [answerResponse, setAnswerResponse] = useState<AskResponse | null>(null);
   const [reports, setReports] = useState<StormReport[]>([]);
@@ -164,11 +179,27 @@ export default function App() {
               <span className="rounded-full border border-slate-200 bg-slate-100 px-3 py-1 font-medium text-slate-700">
                 Q&amp;A Model: {health.qa_model}
               </span>
+              <button
+                type="button"
+                onClick={() => navigate(route === "/metrics" ? "/" : "/metrics")}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-medium transition ${
+                  route === "/metrics"
+                    ? "border-blue-500 bg-blue-50 text-blue-800"
+                    : "border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50"
+                }`}
+              >
+                <Activity className="h-3.5 w-3.5" />
+                {route === "/metrics" ? "Underwriter View" : "Pipeline Metrics"}
+              </button>
             </div>
           )}
         </div>
       </header>
 
+      {route === "/metrics" ? (
+        <MetricsPage onBack={() => navigate("/")} />
+      ) : (
+      <>
       <main className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-6">
         {/* Question Box + Sample Prompts */}
         <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -268,6 +299,8 @@ export default function App() {
         extraQuotes={highlightedSourceQuotes}
         onClose={() => setSelectedReport(null)}
       />
+      </>
+      )}
     </div>
   );
 }

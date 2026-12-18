@@ -14,6 +14,7 @@ __pycache__/
 *.db
 *.db-shm
 *.db-wal
+records_sample*.jsonl
 frontend/node_modules/
 frontend/dist/
 

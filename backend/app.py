@@ -2,10 +2,11 @@
 
 Serves:
 - GET  /api/health              Dataset & SQLite health stats
+- GET  /api/metrics             SQL-aggregated extraction timing, retry, and token telemetry
 - POST /api/ask                 Plain-English Q&A with deterministic SQL + FTS5 + exact quotes
 - GET  /api/reports             Browse/filter all storm reports (for initial table & map view)
 - GET  /api/reports/{report_id} Single report details with raw text and extracted quotes
-- GET  /                        Built React frontend (when `frontend/dist` exists)
+- GET  /, /metrics              Built React frontend (when `frontend/dist` exists)
 """
 
 from __future__ import annotations
@@ -22,7 +23,13 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend.db import get_connection, get_db_stats, init_db, serialize_report_row
+from backend.db import (
+    get_connection,
+    get_db_stats,
+    get_extraction_metrics,
+    init_db,
+    serialize_report_row,
+)
 from backend.qa import answer_question
 
 load_dotenv()
@@ -30,6 +37,7 @@ load_dotenv()
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 CSV_PATH = Path(os.getenv("STORM_CSV_PATH", PROJECT_ROOT / "storm_reports.csv"))
 JSONL_PATH = Path(os.getenv("STORM_JSONL_PATH", PROJECT_ROOT / "records.jsonl"))
+METRICS_PATH = Path(os.getenv("STORM_METRICS_PATH", PROJECT_ROOT / "extraction_runs.jsonl"))
 DB_PATH = Path(os.getenv("STORM_DB_PATH", PROJECT_ROOT / "storm_desk.db"))
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 
@@ -42,13 +50,25 @@ def create_app(
     csv_path: Path = CSV_PATH,
     jsonl_path: Path = JSONL_PATH,
     db_path: Path = DB_PATH,
+    metrics_path: Path | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        init_db(csv_path=csv_path, jsonl_path=jsonl_path, db_path=db_path)
+        resolved_metrics = (
+            metrics_path
+            if metrics_path is not None
+            else (METRICS_PATH if jsonl_path == JSONL_PATH else jsonl_path.parent / "extraction_runs.jsonl")
+        )
+        init_db(
+            csv_path=csv_path,
+            jsonl_path=jsonl_path,
+            db_path=db_path,
+            metrics_path=resolved_metrics,
+        )
         app.state.db_path = db_path
         app.state.csv_path = csv_path
         app.state.jsonl_path = jsonl_path
+        app.state.metrics_path = resolved_metrics
         yield
 
     app = FastAPI(
@@ -80,6 +100,14 @@ def create_app(
             "extract_model": os.getenv("GEMINI_EXTRACT_MODEL") or os.getenv("GEMINI_MODEL", "gemini-4-helium"),
             **stats,
         }
+
+    @app.get("/api/metrics")
+    def metrics() -> dict[str, Any]:
+        conn = get_connection(app.state.db_path)
+        try:
+            return get_extraction_metrics(conn)
+        finally:
+            conn.close()
 
     @app.post("/api/ask")
     def ask(payload: AskRequest) -> dict[str, Any]:
@@ -143,6 +171,7 @@ def create_app(
             app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
 
         @app.get("/", include_in_schema=False)
+        @app.get("/metrics", include_in_schema=False)
         def serve_index() -> FileResponse:
             return FileResponse(FRONTEND_DIST / "index.html")
 

@@ -14,7 +14,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from extraction.extract import FreeLLMClient
+from extraction.extract import LLMClient
 from extraction.schema import DAMAGED_CATEGORIES, EVENT_TYPES, TORNADO_RATINGS
 
 US_STATES: dict[str, str] = {
@@ -523,7 +523,7 @@ def plan_question(question: str, use_llm: bool = True) -> tuple[QueryPlan, str]:
             else None
         )
         try:
-            client = FreeLLMClient(provider=provider, model=qa_model, timeout=20.0)
+            client = LLMClient(provider=provider, model=qa_model, timeout=20.0)
             try:
                 raw_json = client.complete_json(
                     PLANNER_SYSTEM_PROMPT,

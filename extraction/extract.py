@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 import re
@@ -69,7 +70,7 @@ def _parse_json_response(raw: str, expect_records: bool = True) -> dict[str, Any
     return parsed
 
 
-class FreeLLMClient:
+class LLMClient:
     """Minimal dependency-free HTTP client for Gemini free tier, Groq free tier, or local Ollama."""
 
     def __init__(self, provider: str, model: str | None = None, timeout: float = 120.0) -> None:
@@ -77,6 +78,7 @@ class FreeLLMClient:
         self.timeout = timeout
         self.client = httpx.Client(timeout=timeout)
         self.last_usage: dict[str, int] = {}
+        self.last_response_id: str = ""
 
         if self.provider == "gemini":
             self.api_key = os.getenv("GEMINI_API_KEY", "").strip()
@@ -160,9 +162,11 @@ class FreeLLMClient:
             resp.raise_for_status()
             data = resp.json()
             meta = data.get("usageMetadata") or {}
+            self.last_response_id = str(data.get("responseId") or "")
             self.last_usage = {
                 "prompt_tokens": int(meta.get("promptTokenCount") or 0),
                 "completion_tokens": int(meta.get("candidatesTokenCount") or 0),
+                "thoughts_tokens": int(meta.get("thoughtsTokenCount") or 0),
                 "total_tokens": int(meta.get("totalTokenCount") or 0),
             }
             candidates = data.get("candidates") or []
@@ -190,9 +194,11 @@ class FreeLLMClient:
             resp.raise_for_status()
             data = resp.json()
             usage = data.get("usage") or {}
+            self.last_response_id = str(data.get("id") or "")
             self.last_usage = {
                 "prompt_tokens": int(usage.get("prompt_tokens") or 0),
                 "completion_tokens": int(usage.get("completion_tokens") or 0),
+                "thoughts_tokens": 0,
                 "total_tokens": int(usage.get("total_tokens") or 0),
             }
             return data["choices"][0]["message"]["content"]
@@ -268,7 +274,7 @@ def _append_metrics_log(metrics_path: Path | None, entry: dict[str, Any]) -> Non
 
 
 def _add_usage(acc: dict[str, int], delta: dict[str, int]) -> None:
-    for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
+    for k in ("prompt_tokens", "completion_tokens", "thoughts_tokens", "total_tokens"):
         acc[k] = acc.get(k, 0) + int(delta.get(k, 0))
 
 
@@ -297,7 +303,7 @@ def extract_all(
     if limit is not None:
         target_ids = target_ids[:limit]
 
-    llm = FreeLLMClient(provider=provider, model=model)
+    llm = LLMClient(provider=provider, model=model)
     print(
         f"Loaded {len(ordered_ids)} reports | Already valid: {len(valid_records)} | "
         f"To process: {len(target_ids)} | Provider: {provider} | Model: {llm.model}"
@@ -308,12 +314,19 @@ def extract_all(
         return len(valid_records), []
 
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    prompt_sha256 = hashlib.sha256(SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:12]
     run_start = time.perf_counter()
     total_batches = (len(target_ids) + batch_size - 1) // batch_size
     failed_ids: list[str] = []
+    failed_errors: dict[str, list[str]] = {}
     total_retries = 0
     batch_durations: list[float] = []
-    run_usage: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    run_usage: dict[str, int] = {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "thoughts_tokens": 0,
+        "total_tokens": 0,
+    }
 
     try:
         for start in range(0, len(target_ids), batch_size):
@@ -326,22 +339,32 @@ def extract_all(
             )
 
             batch_start = time.perf_counter()
-            batch_usage: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+            batch_usage: dict[str, int] = {
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "thoughts_tokens": 0,
+                "total_tokens": 0,
+            }
             batch_retries = 0
             batch_valid = 0
             batch_failed: list[str] = []
             batch_warnings = 0
+            batch_retry_details: list[dict[str, Any]] = []
+            batch_error_msg: str | None = None
+            batch_response_id = ""
 
             llm_start = time.perf_counter()
             try:
                 response = llm.complete_json(SYSTEM_PROMPT, build_batch_user_prompt(chunk_rows))
                 _add_usage(batch_usage, llm.last_usage)
+                batch_response_id = llm.last_response_id
                 raw_by_id = {
                     str(item.get("id")): item
                     for item in response.get("records", [])
                     if isinstance(item, dict)
                 }
             except Exception as exc:
+                batch_error_msg = str(exc)
                 print(f"  Batch request error: {exc}", file=sys.stderr)
                 raw_by_id = {}
             llm_duration_s = round(time.perf_counter() - llm_start, 3)
@@ -371,6 +394,7 @@ def extract_all(
                     attempt += 1
                     batch_retries += 1
                     total_retries += 1
+                    trigger_errors = list(errors)
                     print(f"  [RETRY {attempt}/{max_validation_retries}] {rid}: {errors[0]}")
                     if delay_seconds > 0:
                         time.sleep(delay_seconds)
@@ -384,10 +408,27 @@ def extract_all(
                         retry_cand = retry_items[0] if retry_items else None
                     except Exception as exc:
                         errors = [f"Retry request failed: {exc}"]
+                        batch_retry_details.append(
+                            {
+                                "report_id": rid,
+                                "attempt": attempt,
+                                "trigger_errors": trigger_errors,
+                                "resolved": False,
+                                "error": str(exc),
+                            }
+                        )
                         continue
 
                     if not isinstance(retry_cand, dict):
                         errors = [f"Retry response did not contain a valid record object for {rid}."]
+                        batch_retry_details.append(
+                            {
+                                "report_id": rid,
+                                "attempt": attempt,
+                                "trigger_errors": trigger_errors,
+                                "resolved": False,
+                            }
+                        )
                         continue
 
                     res = validate_record(retry_cand, raw_text=row["text"], expected_id=rid)
@@ -399,12 +440,29 @@ def extract_all(
                         batch_warnings += len(res.warnings)
                         warn_tag = f" ({len(res.warnings)} audit warnings)" if res.warnings else ""
                         print(f"  [FIXED] {rid} on retry {attempt}{warn_tag}")
+                        batch_retry_details.append(
+                            {
+                                "report_id": rid,
+                                "attempt": attempt,
+                                "trigger_errors": trigger_errors,
+                                "resolved": True,
+                            }
+                        )
                     else:
                         errors = res.errors
+                        batch_retry_details.append(
+                            {
+                                "report_id": rid,
+                                "attempt": attempt,
+                                "trigger_errors": trigger_errors,
+                                "resolved": False,
+                            }
+                        )
 
                 if not result_valid:
                     failed_ids.append(rid)
                     batch_failed.append(rid)
+                    failed_errors[rid] = list(errors)
                     print(f"  [FAILED] {rid}: {errors}", file=sys.stderr)
 
             # Checkpoint after every batch so progress is never lost
@@ -423,14 +481,19 @@ def extract_all(
                     "total_batches": total_batches,
                     "provider": provider,
                     "model": llm.model,
+                    "prompt_sha256": prompt_sha256,
+                    "response_id": batch_response_id,
                     "report_ids": chunk_ids,
                     "batch_size": len(chunk_ids),
                     "llm_duration_s": llm_duration_s,
                     "total_batch_duration_s": total_batch_duration_s,
+                    "rows_per_sec": round(len(chunk_ids) / max(total_batch_duration_s, 0.001), 3),
                     "retry_count": batch_retries,
+                    "retry_details": batch_retry_details,
                     "valid_count": batch_valid,
                     "failed_ids": batch_failed,
                     "warning_count": batch_warnings,
+                    "batch_error": batch_error_msg,
                     "usage": batch_usage,
                     "completed_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 },
@@ -449,6 +512,7 @@ def extract_all(
     total_duration_s = round(time.perf_counter() - run_start, 3)
     avg_batch_s = round(sum(batch_durations) / len(batch_durations), 3) if batch_durations else 0.0
     avg_per_report_s = round(total_duration_s / len(target_ids), 3) if target_ids else 0.0
+    rows_per_sec = round(len(target_ids) / max(total_duration_s, 0.001), 3) if target_ids else 0.0
     _append_metrics_log(
         metrics_path,
         {
@@ -456,13 +520,16 @@ def extract_all(
             "run_id": run_id,
             "provider": provider,
             "model": llm.model,
+            "prompt_sha256": prompt_sha256,
             "processed_reports": len(target_ids),
             "total_valid_in_jsonl": len(valid_records),
             "failed_ids": failed_ids,
+            "failed_errors": failed_errors,
             "total_retries": total_retries,
             "total_duration_s": total_duration_s,
             "avg_batch_duration_s": avg_batch_s,
             "avg_seconds_per_report": avg_per_report_s,
+            "rows_per_sec": rows_per_sec,
             "total_tokens": run_usage,
             "completed_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         },

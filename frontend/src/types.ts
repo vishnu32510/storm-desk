@@ -74,3 +74,84 @@ export interface HealthResponse {
   min_date: string | null;
   max_date: string | null;
 }
+
+export interface TokenUsage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  thoughts_tokens: number;
+  total_tokens: number;
+}
+
+export interface RetryDetail {
+  report_id: string;
+  attempt: number;
+  trigger_errors: string[];
+  resolved: boolean;
+  error?: string;
+}
+
+export interface ExtractionRunSummary {
+  run_id: string;
+  provider: string;
+  model: string;
+  prompt_sha256: string | null;
+  processed_reports: number;
+  total_valid_in_jsonl: number;
+  failed_count: number;
+  failed_ids: string[];
+  total_retries: number;
+  total_duration_s: number;
+  avg_batch_duration_s: number;
+  avg_seconds_per_report: number;
+  rows_per_sec: number;
+  usage: TokenUsage;
+  completed_at_utc: string;
+}
+
+export interface ExtractionBatchLog {
+  run_id: string;
+  batch_index: number;
+  total_batches: number;
+  provider: string;
+  model: string;
+  prompt_sha256: string | null;
+  response_id: string | null;
+  report_ids: string[];
+  batch_size: number;
+  llm_duration_s: number;
+  total_batch_duration_s: number;
+  rows_per_sec: number;
+  retry_count: number;
+  retry_details: RetryDetail[];
+  valid_count: number;
+  failed_ids: string[];
+  warning_count: number;
+  batch_error: string | null;
+  usage: TokenUsage;
+  completed_at_utc: string;
+}
+
+export interface MetricsResponse {
+  dataset: {
+    total_reports: number;
+    extracted_reports: number;
+    mapped_reports: number;
+    unmapped_reports: number;
+    states_count: number;
+  };
+  has_metrics: boolean;
+  latest_run: ExtractionRunSummary | null;
+  summary: {
+    total_runs: number;
+    total_batches: number;
+    total_batch_time_s: number;
+    avg_llm_s: number;
+    min_batch_s: number;
+    max_batch_s: number;
+    total_retries: number;
+    total_warnings: number;
+    usage: TokenUsage;
+  };
+  runs: ExtractionRunSummary[];
+  batches: ExtractionBatchLog[];
+}
