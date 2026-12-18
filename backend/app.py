@@ -33,6 +33,7 @@ from backend.db import (
 )
 from backend.qa import answer_question
 from backend.qa.adk_agent import StormDeskADKService
+from backend.qa.direct_agent import answer_question_direct
 
 load_dotenv()
 
@@ -128,18 +129,24 @@ def create_app(
 
     @app.post("/api/ask")
     async def ask(payload: AskRequest) -> dict[str, Any]:
-        # Both engines share the exact same Google ADK SQL + FTS5 tools:
-        # - engine="adk"     -> multi-turn conversational session memory
-        # - engine="planner" -> stateless single-query execution (no session memory)
-        # If no Gemini API key is configured (or ADK errors), both fall back cleanly
+        # Both engines share the exact same read-only SQLite + FTS5 tools:
+        # - engine="adk"     -> Google ADK agent with multi-turn session memory
+        # - engine="planner" -> Native direct HTTP tool-calling loop (no ADK, no memory)
+        # If no API key is configured (or provider errors), both fall back cleanly
         # to the offline deterministic heuristic planner.
-        stateless = payload.engine == "planner"
         try:
-            return await app.state.adk_service.ask(
+            if payload.engine == "adk":
+                return await app.state.adk_service.ask(
+                    app.state.db_path,
+                    payload.question,
+                    session_id=payload.session_id,
+                    stateless=False,
+                    provider=payload.provider,
+                    model=payload.model,
+                )
+            return await answer_question_direct(
                 app.state.db_path,
                 payload.question,
-                session_id=None if stateless else payload.session_id,
-                stateless=stateless,
                 provider=payload.provider,
                 model=payload.model,
             )
@@ -150,8 +157,8 @@ def create_app(
             finally:
                 conn.close()
             fallback["planner_used"] = f"{fallback['planner_used']} (offline fallback)"
-            fallback["session_id"] = None if stateless else payload.session_id
-            fallback.setdefault("stats", {})["adk_fallback_reason"] = str(exc)[:200]
+            fallback["session_id"] = payload.session_id if payload.engine == "adk" else None
+            fallback.setdefault("stats", {})["fallback_reason"] = str(exc)[:200]
             return fallback
 
     @app.delete("/api/sessions/{session_id}")

@@ -256,7 +256,7 @@ def search_reports_fts(
     where trees fell onto houses or vehicles" or "which reports mention power outages".
 
     Args:
-        terms: Non-empty list of meaningful search keywords or short phrases.
+        terms: Non-empty list of single root keywords (e.g., ["tree", "house"] — prefer single words over long phrases; FTS5 automatically stems plurals).
         match_mode: "all" (AND across terms) or "any" (OR across terms).
         state: Optional full US state name filter (e.g., "Texas"), or "" for all states.
         limit: Max number of matching reports to return (1..50).
@@ -272,23 +272,40 @@ def search_reports_fts(
     if not fts_query:
         return {"ok": False, "error": "Provide at least one non-empty search term."}
 
-    clauses = ["reports_fts MATCH ?"]
-    params: list[Any] = [fts_query]
-    if state and state.strip():
-        clauses.append("LOWER(r.state) = LOWER(?)")
-        params.append(state.strip())
+    def _run_fts(query_str: str) -> list[sqlite3.Row]:
+        clauses = ["reports_fts MATCH ?"]
+        params: list[Any] = [query_str]
+        if state and state.strip():
+            clauses.append("LOWER(r.state) = LOWER(?)")
+            params.append(state.strip())
+        sql = (
+            "SELECT r.id, r.state, r.county, r.date, r.event_type, r.deaths, r.injuries, "
+            "r.property_damage_usd, r.hail_size_in, r.wind_speed_mph, r.tornado_rating, r.raw_text "
+            "FROM reports r JOIN reports_fts fts ON fts.id = r.id "
+            f"WHERE {' AND '.join(clauses)} "
+            "ORDER BY bm25(reports_fts), r.date DESC, r.id ASC LIMIT ?"
+        )
+        conn = open_readonly_connection(ctx.db_path)
+        try:
+            return conn.execute(sql, [*params, clamped_limit]).fetchall()
+        finally:
+            conn.close()
 
-    sql = (
-        "SELECT r.id, r.state, r.county, r.date, r.event_type, r.deaths, r.injuries, "
-        "r.property_damage_usd, r.hail_size_in, r.wind_speed_mph, r.tornado_rating, r.raw_text "
-        "FROM reports r JOIN reports_fts fts ON fts.id = r.id "
-        f"WHERE {' AND '.join(clauses)} "
-        "ORDER BY bm25(reports_fts), r.date DESC, r.id ASC LIMIT ?"
-    )
-
-    conn = open_readonly_connection(ctx.db_path)
     try:
-        rows = conn.execute(sql, [*params, clamped_limit]).fetchall()
+        rows = _run_fts(fts_query)
+        # If multi-word exact phrases returned 0 rows (e.g. "tree fell house" missing "onto"),
+        # relax each phrase to token-AND groups: ("tree"* AND "fell"* AND "house"*)
+        if not rows and any(" " in t.strip() for t in terms):
+            groups: list[str] = []
+            for t in terms:
+                words = [w for w in re.findall(r"[a-zA-Z0-9]+", t) if len(w) >= 2]
+                if words:
+                    groups.append("(" + " AND ".join(f'"{w}"*' for w in words) + ")")
+            if groups:
+                relaxed_query = (" OR " if mode == "any" else " AND ").join(groups)
+                rows = _run_fts(relaxed_query)
+                if rows:
+                    fts_query = relaxed_query
     except Exception as exc:
         err = _redact_secrets(str(exc))
         ctx.tool_calls.append(
@@ -303,9 +320,8 @@ def search_reports_fts(
             }
         )
         return {"ok": False, "error": err}
-    finally:
-        conn.close()
 
+    snippet_terms = [w for t in terms for w in re.findall(r"[a-zA-Z0-9]+", t) if len(w) >= 2] or list(terms)
     results: list[dict[str, Any]] = []
     observed_ids: list[str] = []
     for r in rows:
@@ -320,12 +336,12 @@ def search_reports_fts(
                 "deaths": r["deaths"],
                 "injuries": r["injuries"],
                 "property_damage_usd": r["property_damage_usd"],
-                "snippet": extract_verbatim_snippet(r["raw_text"], terms),
+                "snippet": extract_verbatim_snippet(r["raw_text"], snippet_terms),
             }
         )
 
     ctx.used_fts = True
-    ctx.fts_terms = list(terms)
+    ctx.fts_terms = snippet_terms
     ctx.observed_report_ids = observed_ids
     ctx.tool_calls.append(
         {

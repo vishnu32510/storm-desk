@@ -616,3 +616,28 @@ def test_models_catalog_discovery_providers(monkeypatch: pytest.MonkeyPatch, tes
         assert "gemini-3.1-flash-lite" in gem_models
         assert "gemini-helium" in gem_models
         assert body["providers"][2]["models"][0]["id"] == "qwen2.5:14b"
+
+
+def test_direct_agent_dispatch_and_guardrail(test_db: tuple[Path, Path]) -> None:
+    import asyncio
+    from adk_app.storm_desk_agent.tools import TurnContext, turn_ctx_var
+    from backend.qa.direct_agent import _dispatch_tool, answer_question_direct
+
+    _, db_path = test_db
+    ctx = TurnContext(db_path=db_path)
+    tok = turn_ctx_var.set(ctx)
+    try:
+        res = _dispatch_tool("run_readonly_sql", {"sql": "SELECT id FROM reports WHERE deaths > 0"})
+        assert res["ok"] is True
+        assert res["rows"][0]["id"] == "SD-0033"
+        bad = _dispatch_tool("unknown_tool", {})
+        assert bad["ok"] is False
+    finally:
+        turn_ctx_var.reset(tok)
+
+    refusal = asyncio.run(
+        answer_question_direct(db_path, "Which insurance carrier paid the most claims?")
+    )
+    assert refusal["not_in_data"] is True
+    assert refusal["planner_used"].startswith("direct:guardrail")
+    assert refusal["session_id"] is None

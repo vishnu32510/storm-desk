@@ -35,8 +35,9 @@ export function AnswerCard({
   const hiddenCount = Math.max(0, response.sources.length - INITIAL_SOURCES);
 
   const isAdk = response.query_plan?.engine === "adk";
-  const isStatelessAdk = isAdk && response.query_plan?.stateless === true;
-  const adkToolCalls = isAdk
+  const isDirect = response.query_plan?.engine === "direct";
+  const hasToolTrace = isAdk || isDirect;
+  const toolCalls = hasToolTrace
     ? ((response.query_plan?.tool_calls as AdkToolCall[] | undefined) ?? [])
     : [];
 
@@ -46,9 +47,9 @@ export function AnswerCard({
         cls: "bg-amber-100 text-amber-900 border-amber-200",
         Icon: AlertTriangle,
       }
-    : isStatelessAdk
+    : isDirect
       ? {
-          label: "Single Query (SQL + FTS5)",
+          label: "Direct Tool Call (SQL + FTS5)",
           cls: "bg-emerald-100 text-emerald-900 border-emerald-200",
           Icon: Bot,
         }
@@ -89,7 +90,7 @@ export function AnswerCard({
             {badge.label}
           </span>
           <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600">
-            {isAdk ? "Agent" : "Planner"}: {response.planner_used}
+            {isDirect ? "Engine" : isAdk ? "Agent" : "Planner"}: {response.planner_used}
           </span>
         </div>
 
@@ -170,19 +171,21 @@ export function AnswerCard({
 
       {showPlan && response.query_plan && (
         <div className="mt-4 rounded-lg border border-slate-200 bg-slate-900 p-3 text-xs text-slate-100">
-          {isAdk ? (
+          {hasToolTrace ? (
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-300">
                 <span>
-                  Google ADK Tool Trace (read-only sandboxed SQLite + FTS5)
+                  {isDirect
+                    ? "Direct Tool-Calling Trace (native HTTP + read-only SQLite/FTS5)"
+                    : "Google ADK Tool Trace (read-only sandboxed SQLite + FTS5)"}
                 </span>
                 <span className="font-mono text-[11px] font-normal text-slate-400">
-                  {adkToolCalls.length} tool{" "}
-                  {adkToolCalls.length === 1 ? "call" : "calls"} ·{" "}
+                  {toolCalls.length} tool{" "}
+                  {toolCalls.length === 1 ? "call" : "calls"} ·{" "}
                   {String(response.query_plan.elapsed_ms ?? "")} ms
                 </span>
               </div>
-              {adkToolCalls.map((call, i) => (
+              {toolCalls.map((call, i) => (
                 <div
                   key={i}
                   className="rounded border border-slate-700/80 bg-slate-950/70 p-2.5"

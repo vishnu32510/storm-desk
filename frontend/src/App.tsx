@@ -369,7 +369,7 @@ export default function App() {
                         ? "bg-white text-slate-900 shadow-sm"
                         : "text-slate-600 hover:text-slate-900"
                     }`}
-                    title="Stateless single-query mode using the same read-only SQLite + FTS5 tools (no session memory; offline fallback if no API key)"
+                    title="Native direct tool-calling single query (no ADK framework or session memory; offline fallback if no API key)"
                   >
                     <Zap className="h-3.5 w-3.5" />
                     Single Query
