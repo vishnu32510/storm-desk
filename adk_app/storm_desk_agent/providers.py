@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import uuid
@@ -244,6 +245,9 @@ def _contents_to_openai_messages(llm_request: LlmRequest) -> list[dict[str, Any]
     if sys_text:
         messages.append({"role": "system", "content": sys_text})
 
+    # Track pending call IDs by function name so Gemini-originated turns without IDs match cleanly
+    pending_ids_by_name: dict[str, list[str]] = {}
+
     for content in llm_request.contents or []:
         role = getattr(content, "role", "user") or "user"
         parts = getattr(content, "parts", None) or []
@@ -260,6 +264,7 @@ def _contents_to_openai_messages(llm_request: LlmRequest) -> list[dict[str, Any]
             fc = getattr(part, "function_call", None)
             if fc is not None:
                 call_id = getattr(fc, "id", None) or f"call_{uuid.uuid4().hex[:10]}"
+                pending_ids_by_name.setdefault(fc.name, []).append(call_id)
                 tool_calls.append(
                     {
                         "id": call_id,
@@ -272,7 +277,13 @@ def _contents_to_openai_messages(llm_request: LlmRequest) -> list[dict[str, Any]
                 )
             fr = getattr(part, "function_response", None)
             if fr is not None:
-                call_id = getattr(fr, "id", None) or f"call_{uuid.uuid4().hex[:10]}"
+                raw_id = getattr(fr, "id", None)
+                if raw_id:
+                    call_id = raw_id
+                elif pending_ids_by_name.get(fr.name):
+                    call_id = pending_ids_by_name[fr.name].pop(0)
+                else:
+                    call_id = f"call_{uuid.uuid4().hex[:10]}"
                 tool_responses.append(
                     {
                         "role": "tool",
@@ -299,6 +310,16 @@ def _contents_to_openai_messages(llm_request: LlmRequest) -> list[dict[str, Any]
     return messages
 
 
+def _retry_wait_seconds(resp: httpx.Response, attempt: int) -> float:
+    header = resp.headers.get("retry-after")
+    if header:
+        try:
+            return max(0.5, min(float(header), 10.0))
+        except ValueError:
+            pass
+    return min(1.5 * (2**attempt), 8.0)
+
+
 class OpenAICompatLlm(BaseLlm):
     """Lightweight Google ADK BaseLlm adapter for OpenAI-compatible APIs (Groq & Ollama)."""
 
@@ -306,6 +327,7 @@ class OpenAICompatLlm(BaseLlm):
     endpoint_url: str
     api_key: str = ""
     timeout_s: float = 60.0
+    max_retries: int = 3
 
     async def generate_content_async(
         self,
@@ -328,10 +350,16 @@ class OpenAICompatLlm(BaseLlm):
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
+        data: dict[str, Any] = {}
         async with httpx.AsyncClient(timeout=self.timeout_s) as client:
-            resp = await client.post(self.endpoint_url, headers=headers, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
+            for attempt in range(self.max_retries + 1):
+                resp = await client.post(self.endpoint_url, headers=headers, json=payload)
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
+                    await asyncio.sleep(_retry_wait_seconds(resp, attempt))
+                    continue
+                resp.raise_for_status()
+                data = resp.json()
+                break
 
         choice = (data.get("choices") or [{}])[0]
         message = choice.get("message") or {}
@@ -358,8 +386,16 @@ class OpenAICompatLlm(BaseLlm):
             )
             parts.append(part)
 
+        raw_usage = data.get("usage") or {}
+        usage_meta = types.GenerateContentResponseUsageMetadata(
+            prompt_token_count=int(raw_usage.get("prompt_tokens") or 0),
+            candidates_token_count=int(raw_usage.get("completion_tokens") or 0),
+            total_token_count=int(raw_usage.get("total_tokens") or 0),
+        )
+
         yield LlmResponse(
             content=types.Content(role="model", parts=parts),
+            usage_metadata=usage_meta,
             partial=False,
             turn_complete=True,
         )

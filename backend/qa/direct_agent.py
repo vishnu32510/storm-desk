@@ -13,6 +13,7 @@ memory or Google ADK Runner overhead.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import time
@@ -28,6 +29,7 @@ from adk_app.storm_desk_agent.providers import (
     _default_groq_model,
     _default_ollama_model,
     _ollama_base_url,
+    _retry_wait_seconds,
 )
 from adk_app.storm_desk_agent.tools import (
     REPORT_ID_RE,
@@ -215,9 +217,15 @@ async def _run_gemini_direct_loop(model: str, question: str) -> str:
                 "tools": gemini_tools,
                 "generationConfig": {"temperature": 0.0},
             }
-            resp = await client.post(url, headers=headers, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
+            data: dict[str, Any] = {}
+            for attempt in range(4):
+                resp = await client.post(url, headers=headers, json=payload)
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt < 3:
+                    await asyncio.sleep(_retry_wait_seconds(resp, attempt))
+                    continue
+                resp.raise_for_status()
+                data = resp.json()
+                break
 
             candidates = data.get("candidates") or []
             if not candidates:
@@ -284,9 +292,15 @@ async def _run_openai_compat_direct_loop(provider: str, model: str, question: st
                 "tool_choice": "auto",
                 "temperature": 0.0,
             }
-            resp = await client.post(url, headers=headers, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
+            data: dict[str, Any] = {}
+            for attempt in range(4):
+                resp = await client.post(url, headers=headers, json=payload)
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt < 3:
+                    await asyncio.sleep(_retry_wait_seconds(resp, attempt))
+                    continue
+                resp.raise_for_status()
+                data = resp.json()
+                break
 
             msg = ((data.get("choices") or [{}])[0]).get("message") or {}
             tool_calls = msg.get("tool_calls") or []
