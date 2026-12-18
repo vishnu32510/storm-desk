@@ -1,0 +1,31 @@
+# Agent Prompts Log
+
+This file records prompts given to the AI coding agent during Storm Desk development, grouped by phase, along with human verification notes.
+
+## Phase 1: Planning & Architecture
+- **Prompt 1:** Shared interview context and `PLAN.md` (15-line plan), architecture (Python + Pydantic extraction with deterministic validator, FastAPI + SQLite FTS5 backend, React + Leaflet UI), and data-trap analysis from `storm_reports.csv`, and asked the agent to write the exact extraction prompt and Pydantic validator script first.
+- **Human review / correction:** Verified `PLAN.md` is committed before implementation code and confirmed 23 `event_type` values, 14 `damaged` categories, and edge cases (`\ufffd` characters, `67kt` attached knot suffix, `EF-U` -> `null`, wildfire suppression cost vs property damage, and strict null-vs-zero rules for deaths/injuries).
+
+## Phase 2: Data Exploration Notebook
+- **Prompt 2:** "can you create a notebook as well here i can see the csv record here"
+- **Human review / correction:** Added `explore_reports.ipynb` with `pandas` + `ipykernel` in dev dependencies to inspect raw `storm_reports.csv` records, search/filter by state or keyword, review edge-case traps, and audit `records.jsonl` side-by-side with highlighted verbatim quotes.
+
+## Phase 3: Extraction Prompt Hardening
+- **Prompt 3:** Questioned whether sending full CSV metadata in the extraction prompt is necessary vs. sending only `text`, and chose **Option A** (keep `id`, `county, state` as non-quotable context for multi-county tornado disambiguation, and `text`; drop `date`, `time`, `lat`, `lon`).
+- **Human review / correction:** Stripped `date` and `time` from `extraction/prompts.py` and explicitly labeled the `county, state` line as non-quotable context so the model extracts strictly from `text` while handling multi-county rows (`SD-0158`, `SD-0214`) cleanly.
+
+## Phase 4: SQLite + FTS5 & FastAPI Backend (Steps 5–6)
+- **Prompt 4:** "create the .env and also start building the 5-6 — what ui to use streamlit for question which llm should we go with like langchain graph or google adk?"
+- **Human review / correction:** Created gitignored `.env`, built `backend/db.py` (SQLite + FTS5 + normalized `report_damaged`, preserving blank coordinates as SQL `NULL`), `backend/planner.py` (direct Pydantic `QueryPlan` with free-tier LLM + deterministic zero-key heuristic fallback + refusal guardrails), `backend/qa_engine.py` (parameterized SQL analytics + verbatim quote citations), and `backend/app.py` (FastAPI routes + test suite).
+
+## Phase 5: Model Selection & React + Leaflet Single-Page UI (Steps 7–8)
+- **Prompt 5:** Checked `healthlab` / `acep-jobs` reference repos, configured Gemini API key (benchmarked available models), and asked to split extraction vs. Q&A models (`gemini-4-helium` for extraction, `gemini-3.1-flash-lite` for fast Q&A) without running full extraction yet, and build the React + Leaflet UI.
+- **Human review / correction:** Split `GEMINI_EXTRACT_MODEL` and `GEMINI_QA_MODEL` in `.env`/`.env.example`, hardened Gemini 3/4 response parsing to skip `thought` parts, built React + Vite + Tailwind + `react-leaflet` UI (`AnswerCard`, `ReportsTable`, `StormMap` skipping null coords, `ReportDrawer` with verbatim quote highlights), `./start.sh`, and `README.md`.
+
+## Phase 6: Q&A Engine Refactor (`backend/qa/`)
+- **Prompt 6:** Reviewed `backend/qa_engine.py` (684 lines) and asked to analyze and refactor steps 1–4.
+- **Human review / correction:** Split the monolithic engine into `backend/qa/` (`models.py` Pydantic `AskResponse` contract, `sql.py` unified `ReportQuery` moving all `COUNT`/`SUM`/`AVG`/`MIN`/`MAX` arithmetic into SQLite, `citations.py` rule-based quote selector, `operations.py` dispatch table + unified partial-coverage notice across both analytical and retrieval modes, and `engine.py`), shrinking `qa_engine.py` to a 20-line compatibility shim.
+
+## Phase 7: Deterministic Unit-Conversion Verification
+- **Prompt 7:** Questioned whether extraction-time unit conversions (`$500 thousand`, `$2.5 million`, `knots × 1.15`, hail size words) should rely on AI math, and asked to add deterministic Python verification for all 3 in `extraction/validator.py`.
+- **Human review / correction:** Added deterministic parsers & exact-match checks in `extraction/validator.py` for `knots × 1.15` (and `mph`), dollar unit multipliers (`K`/`thousand`, `M`/`million`, `B`/`billion`, plus multi-figure sums like `SD-0056`), and the NOAA hail-size lookup table (`pea`..`DVD` + decimal/fractional inches), verified with unit tests and existing `records.jsonl`.

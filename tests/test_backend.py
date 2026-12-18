@@ -1,0 +1,309 @@
+"""Unit and integration tests for Storm Desk SQLite + FTS5 + FastAPI backend."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.app import create_app
+from backend.db import get_connection, init_db
+from backend.qa_engine import answer_question
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+REAL_CSV = PROJECT_ROOT / "storm_reports.csv"
+
+
+def _sample_records() -> list[dict]:
+    """Small verified subset of real storm_reports.csv rows for deterministic backend tests."""
+    return [
+        {
+            "id": "SD-0001",
+            "event_type": {"value": "Tornado", "quote": "An EF-2 tornado"},
+            "deaths": {"value": None, "quote": None},
+            "injuries": {"value": None, "quote": None},
+            "property_damage_usd": {"value": None, "quote": None},
+            "hail_size_in": {"value": None, "quote": None},
+            "wind_speed_mph": {"value": 115, "quote": "The estimated peak wind was 115 mph."},
+            "tornado_rating": {"value": "EF2", "quote": "An EF-2 tornado"},
+            "damaged": [
+                {"value": "homes", "quote": "take the roof off of a house"},
+                {"value": "farm buildings", "quote": "a barn, and completely destroyed another barn"},
+            ],
+            "summary": "An EF-2 tornado with 115 mph winds damaged a house and two barns in Stoddard County.",
+        },
+        {
+            "id": "SD-0003",
+            "event_type": {"value": "High Wind", "quote": "several high wind gusts peaking at 65 mph"},
+            "deaths": {"value": None, "quote": None},
+            "injuries": {"value": None, "quote": None},
+            "property_damage_usd": {"value": None, "quote": None},
+            "hail_size_in": {"value": None, "quote": None},
+            "wind_speed_mph": {"value": 65, "quote": "peaking at 65 mph"},
+            "tornado_rating": {"value": None, "quote": None},
+            "damaged": [],
+            "summary": "High wind gusts up to 65 mph caused blowing snow and highway closures at Raton Pass.",
+        },
+        {
+            "id": "SD-0007",
+            "event_type": {"value": "Thunderstorm Wind", "quote": "A severe wind event"},
+            "deaths": {"value": None, "quote": None},
+            "injuries": {"value": None, "quote": None},
+            "property_damage_usd": {
+                "value": 29813,
+                "quote": "damage cost estimated for public infrastructure was $29,813.00",
+            },
+            "hail_size_in": {"value": None, "quote": None},
+            "wind_speed_mph": {"value": 95, "quote": "highest estimated wind speed was 95 miles per hour"},
+            "tornado_rating": {"value": None, "quote": None},
+            "damaged": [
+                {"value": "power lines", "quote": "a power pole down"},
+                {"value": "farm buildings", "quote": "significant damage to a large grain bin"},
+            ],
+            "summary": "Severe winds up to 95 mph damaged power infrastructure and a grain bin in Jefferson County.",
+        },
+        {
+            "id": "SD-0025",
+            "event_type": {"value": "Hail", "quote": "produced a swath of hail ranging from half dollar size to golfball size"},
+            "deaths": {"value": None, "quote": None},
+            "injuries": {"value": 1, "quote": "One injury was noted"},
+            "property_damage_usd": {"value": None, "quote": None},
+            "hail_size_in": {"value": 1.75, "quote": "golfball size"},
+            "wind_speed_mph": {"value": None, "quote": None},
+            "tornado_rating": {"value": None, "quote": None},
+            "damaged": [],
+            "summary": "A supercell produced up to golfball-size hail across Amarillo, injuring one person.",
+        },
+        {
+            "id": "SD-0026",
+            "event_type": {"value": "Hail", "quote": "a swath of extremely large hail"},
+            "deaths": {"value": None, "quote": None},
+            "injuries": {"value": None, "quote": None},
+            "property_damage_usd": {"value": None, "quote": None},
+            "hail_size_in": {"value": 5.2, "quote": "largest hail size measured was 5.20 inches in diameter"},
+            "wind_speed_mph": {"value": None, "quote": None},
+            "tornado_rating": {"value": None, "quote": None},
+            "damaged": [],
+            "summary": "Extremely large hail up to 5.20 inches in diameter fell across Floyd County with no damage reported.",
+        },
+        {
+            "id": "SD-0033",
+            "event_type": {"value": "Thunderstorm Wind", "quote": "Outflow winds from a thunderstorm"},
+            "deaths": {"value": 2, "quote": "leading to two fatalities"},
+            "injuries": {"value": None, "quote": None},
+            "property_damage_usd": {"value": None, "quote": None},
+            "hail_size_in": {"value": None, "quote": None},
+            "wind_speed_mph": {"value": 55.2, "quote": "39 to 48 knots"},
+            "tornado_rating": {"value": None, "quote": None},
+            "damaged": [{"value": "other", "quote": "a crane collapsed at the new Cape Canaveral hospital construction site"}],
+            "summary": "Thunderstorm outflow winds up to 48 knots caused a crane collapse and two fatalities in Brevard County.",
+        },
+        {
+            "id": "SD-0221",
+            "event_type": {"value": "Tornado", "quote": "A small tornado briefly touched down"},
+            "deaths": {"value": None, "quote": None},
+            "injuries": {"value": None, "quote": None},
+            "property_damage_usd": {"value": 500000, "quote": "an estimated $500 thousand in damage"},
+            "hail_size_in": {"value": None, "quote": None},
+            "wind_speed_mph": {"value": None, "quote": None},
+            "tornado_rating": {"value": None, "quote": None},
+            "damaged": [{"value": "businesses", "quote": "lifting the sheet metal roof of a warehouse"}],
+            "summary": "A brief tornado damaged a warehouse roof in Hidalgo County with an estimated $500,000 in damage.",
+        },
+        {
+            "id": "SD-0038",
+            "event_type": {"value": "Flash Flood", "quote": "flash flooding"},
+            "deaths": {"value": None, "quote": None},
+            "injuries": {"value": None, "quote": None},
+            "property_damage_usd": {"value": 25000000, "quote": "$25 million"},
+            "hail_size_in": {"value": None, "quote": None},
+            "wind_speed_mph": {"value": None, "quote": None},
+            "tornado_rating": {"value": None, "quote": None},
+            "damaged": [],
+            "summary": "Severe flash flooding caused an estimated $25 million in public property and infrastructure damage.",
+        },
+    ]
+
+
+@pytest.fixture()
+def test_db(tmp_path: Path) -> tuple[Path, Path]:
+    jsonl_path = tmp_path / "records.jsonl"
+    with jsonl_path.open("w", encoding="utf-8") as f:
+        for rec in _sample_records():
+            f.write(json.dumps(rec) + "\n")
+    db_path = tmp_path / "storm_desk.db"
+    stats = init_db(csv_path=REAL_CSV, jsonl_path=jsonl_path, db_path=db_path, force_rebuild=True)
+    assert stats["total_reports"] == 300
+    assert stats["extracted_reports"] == len(_sample_records())
+    assert stats["mapped_reports"] == 197
+    assert stats["unmapped_reports"] == 103
+    return jsonl_path, db_path
+
+
+def test_blank_coordinates_stored_as_null(test_db: tuple[Path, Path]) -> None:
+    _, db_path = test_db
+    conn = get_connection(db_path)
+    try:
+        row = conn.execute("SELECT lat, lon FROM reports WHERE id = 'SD-0003'").fetchone()
+        assert row["lat"] is None
+        assert row["lon"] is None
+        row_mapped = conn.execute("SELECT lat, lon FROM reports WHERE id = 'SD-0001'").fetchone()
+        assert row_mapped["lat"] == pytest.approx(37.0264)
+        assert row_mapped["lon"] == pytest.approx(-89.7649)
+    finally:
+        conn.close()
+
+
+def test_deterministic_analytical_math_and_quotes(test_db: tuple[Path, Path]) -> None:
+    _, db_path = test_db
+    conn = get_connection(db_path)
+    try:
+        # Sum + max property damage across all reports (25,000,000 + 500,000 + 29,813 = 25,529,813)
+        res = answer_question(
+            conn,
+            "What is the total reported property damage and which storm had the highest?",
+            use_llm=False,
+        )
+        assert res["not_in_data"] is False
+        assert res["mode"] == "analytical"
+        assert res["stats"]["sum"] == 25529813
+        assert res["stats"]["max_report_id"] == "SD-0038"
+        assert "$25,529,813" in res["answer"]
+        assert len(res["sources"]) == 3
+        for src in res["sources"]:
+            row = conn.execute("SELECT raw_text FROM reports WHERE id = ?", (src["report_id"],)).fetchone()
+            assert src["quote"] in row["raw_text"]
+
+        # Largest hail size in Texas -> SD-0026 (5.2 in)
+        hail_res = answer_question(conn, "What was the largest hail size in Texas?", use_llm=False)
+        assert hail_res["not_in_data"] is False
+        assert hail_res["stats"]["max"] == pytest.approx(5.2)
+        assert "SD-0026" in hail_res["answer"]
+
+        # Total deaths -> SD-0033 (2)
+        death_res = answer_question(conn, "How many total deaths were reported?", use_llm=False)
+        assert death_res["stats"]["sum"] == 2
+        assert death_res["sources"][0]["report_id"] == "SD-0033"
+        assert death_res["sources"][0]["quote"] == "leading to two fatalities"
+    finally:
+        conn.close()
+
+
+def test_fts5_retrieval_returns_exact_verbatim_snippets(test_db: tuple[Path, Path]) -> None:
+    _, db_path = test_db
+    conn = get_connection(db_path)
+    try:
+        res = answer_question(
+            conn,
+            "Show me reports mentioning crane collapse",
+            use_llm=False,
+        )
+        assert res["not_in_data"] is False
+        assert res["mode"] == "retrieval"
+        report_ids = [r["id"] for r in res["reports"]]
+        assert "SD-0033" in report_ids
+        assert len(res["sources"]) >= 1
+        for src in res["sources"]:
+            row = conn.execute("SELECT raw_text FROM reports WHERE id = ?", (src["report_id"],)).fetchone()
+            assert src["quote"] in row["raw_text"]
+
+        # Retrieval with structured has_deaths filter cites deaths_quote directly
+        from backend.planner import QueryFilters, QueryPlan
+        from backend.qa_engine import _execute_retrieval
+
+        death_ret = _execute_retrieval(
+            conn,
+            QueryPlan(mode="retrieval", filters=QueryFilters(has_deaths=True)),
+        )
+        assert death_ret["not_in_data"] is False
+        assert [r["id"] for r in death_ret["reports"]] == ["SD-0033"]
+        assert death_ret["sources"][0]["field"] == "deaths"
+        assert death_ret["sources"][0]["quote"] == "leading to two fatalities"
+    finally:
+        conn.close()
+
+
+def test_unanswerable_and_missing_data_refusals(test_db: tuple[Path, Path]) -> None:
+    _, db_path = test_db
+    conn = get_connection(db_path)
+    try:
+        r1 = answer_question(conn, "Which insurance carrier paid the most claims?", use_llm=False)
+        assert r1["not_in_data"] is True
+        assert r1["mode"] == "unanswerable"
+        assert "Not in the data" in r1["answer"]
+
+        r2 = answer_question(conn, "What is the total property damage in Hawaii?", use_llm=False)
+        assert r2["not_in_data"] is True
+        assert "Not in the data" in r2["answer"]
+    finally:
+        conn.close()
+
+
+def test_fastapi_endpoints(test_db: tuple[Path, Path]) -> None:
+    jsonl_path, db_path = test_db
+    app = create_app(csv_path=REAL_CSV, jsonl_path=jsonl_path, db_path=db_path)
+    with TestClient(app) as client:
+        health = client.get("/api/health")
+        assert health.status_code == 200
+        body = health.json()
+        assert body["status"] == "ok"
+        assert body["total_reports"] == 300
+        assert body["mapped_reports"] == 197
+
+        rep = client.get("/api/reports/SD-0001")
+        assert rep.status_code == 200
+        assert rep.json()["tornado_rating"] == "EF2"
+
+        missing = client.get("/api/reports/SD-9999")
+        assert missing.status_code == 404
+
+        ask = client.post("/api/ask", json={"question": "Show me reports where trees fell onto houses or vehicles"})
+        assert ask.status_code == 200
+        ask_body = ask.json()
+        assert ask_body["not_in_data"] is False
+        assert ask_body["map_stats"]["total_matching"] > 0
+        assert len(ask_body["sources"]) > 0
+
+
+def test_parse_json_response_supports_query_plan_objects() -> None:
+    from extraction.extract import _parse_json_response
+
+    plan_json = '{"mode": "analytical", "operation": "max", "metric": "hail_size_in", "filters": {"state": "Texas"}}'
+    parsed = _parse_json_response(plan_json, expect_records=False)
+    assert parsed["mode"] == "analytical"
+    assert parsed["metric"] == "hail_size_in"
+
+
+def test_partial_coverage_note_in_analytical_and_breakdown(test_db: tuple[Path, Path]) -> None:
+    _, db_path = test_db
+    conn = get_connection(db_path)
+    try:
+        # Partial coverage (8/300 extracted) is surfaced on analytical answers too
+        res = answer_question(conn, "What is the total reported property damage?", use_llm=False)
+        assert "8 of 300 extracted records" in res["answer"]
+        assert res["stats"]["sum"] == 25529813
+
+        # SQL AVG check across the 3 reports with wind speed (115, 65, 95, 55.2 -> avg 82.55)
+        avg_res = answer_question(conn, "What is the average wind speed?", use_llm=False)
+        assert avg_res["stats"]["avg"] == pytest.approx(82.55)
+        assert "8 of 300 extracted records" in avg_res["answer"]
+
+        # Unified GROUP BY breakdown (SD-0038 $25M + SD-0221 $500k in Texas = $25.5M)
+        grp_res = answer_question(conn, "Which state had the most property damage?", use_llm=False)
+        assert grp_res["not_in_data"] is False
+        assert grp_res["stats"]["breakdown"][0]["grp"] == "Texas"
+        assert grp_res["stats"]["breakdown"][0]["agg_val"] == 25500000
+    finally:
+        conn.close()
+
+
+def test_uses_extracted_fields_flag() -> None:
+    from backend.planner import QueryFilters, QueryPlan
+
+    assert QueryFilters().uses_extracted_fields() is False
+    assert QueryFilters(state="Texas", text_terms=["tree"]).uses_extracted_fields() is False
+    assert QueryFilters(has_deaths=True).uses_extracted_fields() is True
+    assert QueryPlan(mode="analytical", operation="count", metric="reports").uses_extracted_fields() is False
+    assert QueryPlan(mode="analytical", operation="sum", metric="deaths").uses_extracted_fields() is True

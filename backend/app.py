@@ -1,0 +1,152 @@
+"""FastAPI application for Storm Desk.
+
+Serves:
+- GET  /api/health              Dataset & SQLite health stats
+- POST /api/ask                 Plain-English Q&A with deterministic SQL + FTS5 + exact quotes
+- GET  /api/reports             Browse/filter all storm reports (for initial table & map view)
+- GET  /api/reports/{report_id} Single report details with raw text and extracted quotes
+- GET  /                        Built React frontend (when `frontend/dist` exists)
+"""
+
+from __future__ import annotations
+
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from backend.db import get_connection, get_db_stats, init_db, serialize_report_row
+from backend.qa import answer_question
+
+load_dotenv()
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+CSV_PATH = Path(os.getenv("STORM_CSV_PATH", PROJECT_ROOT / "storm_reports.csv"))
+JSONL_PATH = Path(os.getenv("STORM_JSONL_PATH", PROJECT_ROOT / "records.jsonl"))
+DB_PATH = Path(os.getenv("STORM_DB_PATH", PROJECT_ROOT / "storm_desk.db"))
+FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
+
+
+class AskRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=500)
+
+
+def create_app(
+    csv_path: Path = CSV_PATH,
+    jsonl_path: Path = JSONL_PATH,
+    db_path: Path = DB_PATH,
+) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        init_db(csv_path=csv_path, jsonl_path=jsonl_path, db_path=db_path)
+        app.state.db_path = db_path
+        app.state.csv_path = csv_path
+        app.state.jsonl_path = jsonl_path
+        yield
+
+    app = FastAPI(
+        title="Storm Desk API",
+        version="0.1.0",
+        description="Source-grounded Q&A over 300 NOAA US storm reports for insurance underwriting.",
+        lifespan=lifespan,
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:8000"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.get("/api/health")
+    def health() -> dict[str, Any]:
+        conn = get_connection(app.state.db_path)
+        try:
+            stats = get_db_stats(conn)
+        finally:
+            conn.close()
+        return {
+            "status": "ok",
+            "llm_provider": os.getenv("LLM_PROVIDER", "gemini"),
+            "qa_model": os.getenv("GEMINI_QA_MODEL") or os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite"),
+            "extract_model": os.getenv("GEMINI_EXTRACT_MODEL") or os.getenv("GEMINI_MODEL", "gemini-4-helium"),
+            **stats,
+        }
+
+    @app.post("/api/ask")
+    def ask(payload: AskRequest) -> dict[str, Any]:
+        conn = get_connection(app.state.db_path)
+        try:
+            return answer_question(conn, payload.question)
+        finally:
+            conn.close()
+
+    @app.get("/api/reports")
+    def list_reports(
+        state: str | None = Query(default=None),
+        event_type: str | None = Query(default=None),
+        limit: int = Query(default=300, ge=1, le=500),
+    ) -> dict[str, Any]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if state:
+            clauses.append("LOWER(state) = LOWER(?)")
+            params.append(state)
+        if event_type:
+            clauses.append("LOWER(event_type) = LOWER(?)")
+            params.append(event_type)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+        conn = get_connection(app.state.db_path)
+        try:
+            rows = conn.execute(
+                f"SELECT * FROM reports {where_sql} ORDER BY date DESC, id ASC LIMIT ?",
+                [*params, limit],
+            ).fetchall()
+        finally:
+            conn.close()
+
+        serialized = [serialize_report_row(r) for r in rows]
+        mapped = sum(1 for r in serialized if r["lat"] is not None and r["lon"] is not None)
+        return {
+            "reports": serialized,
+            "map_stats": {
+                "total_matching": len(serialized),
+                "mapped_count": mapped,
+                "unmapped_count": len(serialized) - mapped,
+            },
+        }
+
+    @app.get("/api/reports/{report_id}")
+    def get_report(report_id: str) -> dict[str, Any]:
+        conn = get_connection(app.state.db_path)
+        try:
+            row = conn.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"Report {report_id!r} not found.")
+        return serialize_report_row(row)
+
+    # Serve built React frontend on the same port (localhost:8000) when available
+    if FRONTEND_DIST.exists():
+        assets_dir = FRONTEND_DIST / "assets"
+        if assets_dir.exists():
+            app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+
+        @app.get("/", include_in_schema=False)
+        def serve_index() -> FileResponse:
+            return FileResponse(FRONTEND_DIST / "index.html")
+
+    return app
+
+
+app = create_app()
