@@ -38,7 +38,7 @@ def send_slack_message(
     *,
     webhook_url: str | None = None,
     username: str = "Storm Desk",
-    icon_emoji: str = ":cloud_with_lightning_and_rain:",
+    icon_emoji: str = ":zap:",
     timeout: float = 5.0,
 ) -> bool:
     """POST a message to Slack Incoming Webhook. Never raises and never logs secrets."""
@@ -120,7 +120,7 @@ def notify_single_query_result(
     if sources:
         cite_lines: list[str] = []
         for src in sources[:3]:
-            rid = src.get("id") or ""
+            rid = src.get("report_id") or src.get("id") or ""
             quote = _truncate(str(src.get("quote") or ""), 120)
             if rid and quote:
                 cite_lines.append(f"  - `{rid}`: “{quote}”")

@@ -210,7 +210,7 @@ def test_slack_notification_formatting_and_dispatch(tmp_path: Path) -> None:
                 "answer": "There are 25 hail reports.",
                 "planner_used": "direct:gemini (gemini-3.1-flash-lite)",
                 "reports": [{"id": "SD-0025"}],
-                "sources": [{"id": "SD-0025", "quote": "golfball size"}],
+                "sources": [{"report_id": "SD-0025", "quote": "golfball size"}],
             },
             public_url="https://example.run.app",
             webhook_url="https://hooks.slack.com/services/T00/B00/XXXX",
