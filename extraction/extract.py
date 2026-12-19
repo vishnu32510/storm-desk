@@ -37,7 +37,7 @@ from extraction.prompts import (
     build_retry_user_prompt,
 )
 from extraction.schema import StormRecord
-from extraction.validator import load_reports_csv, validate_record
+from extraction.validator import load_reports_csv, resolve_csv_files, validate_record
 
 
 def _redact_secrets(msg: str) -> str:
@@ -263,18 +263,19 @@ def _count_csv_targets(
     only_ids: set[str] | None,
     limit: int | None,
 ) -> tuple[int, int]:
-    """Stream CSV once to count `(total_csv_rows, pending_rows)` in O(1) RAM."""
+    """Stream one or more CSV files to count `(total_csv_rows, pending_rows)` in O(1) RAM."""
     total_rows = 0
     pending = 0
-    with csv_path.open("r", encoding="utf-8", newline="") as f:
-        for row in csv.DictReader(f):
-            total_rows += 1
-            rid = row["id"]
-            if only_ids is not None:
-                if rid in only_ids:
+    for file_path in resolve_csv_files(csv_path):
+        with file_path.open("r", encoding="utf-8", newline="") as f:
+            for row in csv.DictReader(f):
+                total_rows += 1
+                rid = row["id"]
+                if only_ids is not None:
+                    if rid in only_ids:
+                        pending += 1
+                elif rid not in skip_ids:
                     pending += 1
-            elif rid not in skip_ids:
-                pending += 1
     if limit is not None:
         pending = min(pending, limit)
     return total_rows, pending
@@ -287,24 +288,27 @@ def _iter_csv_batches(
     only_ids: set[str] | None = None,
     limit: int | None = None,
 ) -> Iterator[list[dict[str, str]]]:
-    """Lazily stream CSV rows into bounded O(batch_size) batches without loading the full CSV."""
+    """Lazily stream rows across one CSV or all `*.csv` in a directory into O(batch_size) batches."""
     batch: list[dict[str, str]] = []
     yielded = 0
-    with csv_path.open("r", encoding="utf-8", newline="") as f:
-        for row in csv.DictReader(f):
-            rid = row["id"]
-            if only_ids is not None:
-                if rid not in only_ids:
+    for file_path in resolve_csv_files(csv_path):
+        with file_path.open("r", encoding="utf-8", newline="") as f:
+            for row in csv.DictReader(f):
+                rid = row["id"]
+                if only_ids is not None:
+                    if rid not in only_ids:
+                        continue
+                elif rid in skip_ids:
                     continue
-            elif rid in skip_ids:
-                continue
-            batch.append(row)
-            yielded += 1
-            if len(batch) >= batch_size:
-                yield batch
-                batch = []
-            if limit is not None and yielded >= limit:
-                break
+                batch.append(row)
+                yielded += 1
+                if len(batch) >= batch_size:
+                    yield batch
+                    batch = []
+                if limit is not None and yielded >= limit:
+                    if batch:
+                        yield batch
+                    return
     if batch:
         yield batch
 
@@ -673,7 +677,7 @@ def extract_all(
 def main(argv: list[str] | None = None) -> int:
     load_dotenv()
     parser = argparse.ArgumentParser(description="Run batched free-tier LLM extraction for Storm Desk")
-    parser.add_argument("--csv", type=Path, default=Path("data/source/storm_reports.csv"))
+    parser.add_argument("--csv", type=Path, default=Path("data/source"))
     parser.add_argument("--out", type=Path, default=Path("data/out/records.jsonl"))
     parser.add_argument(
         "--metrics-log",

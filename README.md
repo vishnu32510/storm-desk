@@ -56,8 +56,8 @@ data/
 ## Useful Commands
 
 ```bash
-# Run extraction across a CSV (resumable, O(N) append-only batch checkpointing)
-uv run python -m extraction.extract --csv data/source/storm_reports.csv --out data/out/records.jsonl
+# Run extraction across all *.csv files in data/source/ (resumable, O(N) append-only batch checkpointing)
+uv run python -m extraction.extract --csv data/source --out data/out/records.jsonl
 
 # Validate records.jsonl and print soft audit warnings for manual review
 uv run python -m extraction.validator --show-warnings

@@ -85,7 +85,7 @@ def _get_or_default_ctx() -> TurnContext:
     db_path = Path(os.getenv("STORM_DB_PATH", DEFAULT_DB_PATH))
     if not db_path.exists():
         init_db(
-            csv_path=Path(os.getenv("STORM_CSV_PATH", PROJECT_ROOT / "data/source/storm_reports.csv")),
+            csv_path=Path(os.getenv("STORM_CSV_PATH", PROJECT_ROOT / "data/source")),
             jsonl_path=Path(os.getenv("STORM_JSONL_PATH", PROJECT_ROOT / "data/out/records.jsonl")),
             db_path=db_path,
             metrics_path=Path(

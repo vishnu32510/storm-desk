@@ -641,3 +641,35 @@ def test_direct_agent_dispatch_and_guardrail(test_db: tuple[Path, Path]) -> None
     assert refusal["not_in_data"] is True
     assert refusal["planner_used"].startswith("direct:guardrail")
     assert refusal["session_id"] is None
+
+
+def test_directory_of_multiple_csvs_auto_ingested(tmp_path: Path) -> None:
+    """Dropping any *.csv files into a source directory works without renaming."""
+    import csv as csv_mod
+    from extraction.extract import _iter_csv_batches
+
+    src_dir = tmp_path / "source"
+    src_dir.mkdir()
+    fieldnames = ["id", "state", "county", "date", "time", "lat", "lon", "text"]
+
+    for fname, rid, state, text in [
+        ("batch_alpha.csv", "SD-1001", "Texas", "Quarter size hail fell near Dallas."),
+        ("any_other_name.csv", "SD-1002", "Ohio", "Tornado damaged two barns near Columbus."),
+    ]:
+        with (src_dir / fname).open("w", encoding="utf-8", newline="") as f:
+            w = csv_mod.DictWriter(f, fieldnames=fieldnames)
+            w.writeheader()
+            w.writerow({
+                "id": rid, "state": state, "county": "Test",
+                "date": "2025-05-01", "time": "12:00", "lat": "32.7", "lon": "-96.8",
+                "text": text,
+            })
+
+    batches = list(_iter_csv_batches(src_dir, skip_ids=set(), batch_size=10))
+    assert [r["id"] for b in batches for r in b] == ["SD-1002", "SD-1001"]
+
+    jsonl_path = tmp_path / "records.jsonl"
+    jsonl_path.write_text("", encoding="utf-8")
+    db_path = tmp_path / "multi.db"
+    stats = init_db(src_dir, jsonl_path, db_path)
+    assert stats["total_reports"] == 2

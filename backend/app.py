@@ -49,7 +49,7 @@ logger.setLevel(logging.INFO)
 logger.propagate = False
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-CSV_PATH = Path(os.getenv("STORM_CSV_PATH", PROJECT_ROOT / "data/source/storm_reports.csv"))
+CSV_PATH = Path(os.getenv("STORM_CSV_PATH", PROJECT_ROOT / "data/source"))
 JSONL_PATH = Path(os.getenv("STORM_JSONL_PATH", PROJECT_ROOT / "data/out/records.jsonl"))
 METRICS_PATH = Path(
     os.getenv("STORM_METRICS_PATH", PROJECT_ROOT / "data/metrics/extraction_runs.jsonl")

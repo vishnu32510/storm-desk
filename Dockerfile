@@ -32,11 +32,11 @@ COPY data/out ./data/out
 COPY data/metrics ./data/metrics
 COPY --from=frontend-builder /frontend/dist ./frontend/dist
 
-# Pre-build SQLite + FTS5 index into the image for fast Cloud Run cold starts
+# Pre-build SQLite + FTS5 index from all *.csv files in data/source/ for fast Cloud Run cold starts
 RUN uv run python -c "\
 from pathlib import Path; \
 from backend.db import init_db; \
-init_db(Path('data/source/storm_reports.csv'), Path('data/out/records.jsonl'), Path('data/db/storm_desk.db'), metrics_path=Path('data/metrics/extraction_runs.jsonl'))"
+init_db(Path('data/source'), Path('data/out/records.jsonl'), Path('data/db/storm_desk.db'), metrics_path=Path('data/metrics/extraction_runs.jsonl'))"
 
 EXPOSE 8080
 

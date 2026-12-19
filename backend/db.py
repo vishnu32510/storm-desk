@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from extraction.schema import StormRecord
+from extraction.validator import resolve_csv_files
 
 EF_TO_NUM: dict[str, int] = {
     "EF0": 0,
@@ -164,9 +165,10 @@ def _file_sig(path: Path | None) -> str:
     return f"{st.st_size}:{int(st.st_mtime_ns)}"
 
 
-def _source_fingerprint(csv_path: Path, jsonl_path: Path, metrics_path: Path | None = None) -> str:
+def _source_fingerprint(csv_files: list[Path], jsonl_path: Path, metrics_path: Path | None = None) -> str:
+    csv_sig = ",".join(f"{p.name}={_file_sig(p)}" for p in csv_files)
     return (
-        f"csv={_file_sig(csv_path)}|"
+        f"csv=[{csv_sig}]|"
         f"jsonl={_file_sig(jsonl_path)}|"
         f"metrics={_file_sig(metrics_path)}"
     )
@@ -388,14 +390,13 @@ def init_db(
     force_rebuild: bool = False,
     metrics_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Build or incrementally sync SQLite + FTS5 from CSV, records JSONL, and metrics JSONL."""
-    if not csv_path.exists():
-        raise FileNotFoundError(f"Missing required CSV dataset: {csv_path}")
+    """Build or incrementally sync SQLite + FTS5 from CSV file(s), records JSONL, and metrics JSONL."""
+    csv_files = resolve_csv_files(csv_path)
 
     resolved_metrics = (
         metrics_path if metrics_path is not None else jsonl_path.parent / "extraction_runs.jsonl"
     )
-    fingerprint = _source_fingerprint(csv_path, jsonl_path, resolved_metrics)
+    fingerprint = _source_fingerprint(csv_files, jsonl_path, resolved_metrics)
     metrics_sig = _file_sig(resolved_metrics)
     conn = get_connection(db_path)
     try:
@@ -442,17 +443,19 @@ def init_db(
         prev_metrics_sig = prev_metrics_sig_row["value"] if prev_metrics_sig_row else None
 
         csv_ids: set[str] = set()
-        with conn, csv_path.open("r", encoding="utf-8", newline="") as f:
-            # Stream CSV rows inside a single transaction: O(1) CSV RAM, 1 disk commit
-            for row in csv.DictReader(f):
-                rid = row["id"]
-                csv_ids.add(rid)
-                rec = extracted_by_id.get(rid)
-                row_hash = _compute_row_sha256(row, rec)
-                # O(Delta) sync: skip unchanged rows completely
-                if existing_hashes.get(rid) == row_hash:
-                    continue
-                _upsert_report_row(conn, row, rec, row_hash)
+        with conn:
+            # Stream rows across all resolved *.csv files inside one transaction: O(1) CSV RAM, 1 commit
+            for file_path in csv_files:
+                with file_path.open("r", encoding="utf-8", newline="") as f:
+                    for row in csv.DictReader(f):
+                        rid = row["id"]
+                        csv_ids.add(rid)
+                        rec = extracted_by_id.get(rid)
+                        row_hash = _compute_row_sha256(row, rec)
+                        # O(Delta) sync: skip unchanged rows completely
+                        if existing_hashes.get(rid) == row_hash:
+                            continue
+                        _upsert_report_row(conn, row, rec, row_hash)
 
             # Remove rows deleted from the source CSV
             stale_ids = set(existing_hashes.keys()) - csv_ids

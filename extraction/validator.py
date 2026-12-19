@@ -353,12 +353,25 @@ def validate_record(
     )
 
 
+def resolve_csv_files(csv_path: Path) -> list[Path]:
+    """Resolve either a single `.csv` file or all `*.csv` files inside a directory."""
+    if not csv_path.exists():
+        raise FileNotFoundError(f"Missing required CSV file or directory: {csv_path}")
+    if csv_path.is_dir():
+        files = sorted(p for p in csv_path.glob("*.csv") if p.is_file())
+        if not files:
+            raise FileNotFoundError(f"No .csv files found in directory: {csv_path}")
+        return files
+    return [csv_path]
+
+
 def load_reports_csv(csv_path: Path) -> dict[str, dict[str, str]]:
-    """Load storm_reports.csv keyed by report id without modifying raw text."""
+    """Load one CSV file or all `*.csv` files in a directory keyed by report id."""
     reports: dict[str, dict[str, str]] = {}
-    with csv_path.open("r", encoding="utf-8", newline="") as f:
-        for row in csv.DictReader(f):
-            reports[row["id"]] = row
+    for file_path in resolve_csv_files(csv_path):
+        with file_path.open("r", encoding="utf-8", newline="") as f:
+            for row in csv.DictReader(f):
+                reports[row["id"]] = row
     return reports
 
 
@@ -420,8 +433,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--csv",
         type=Path,
-        default=Path("data/source/storm_reports.csv"),
-        help="Path to input storm reports CSV",
+        default=Path("data/source"),
+        help="Path to a storm reports CSV file or directory of *.csv files",
     )
     parser.add_argument(
         "--jsonl",
