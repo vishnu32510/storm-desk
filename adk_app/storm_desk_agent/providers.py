@@ -27,11 +27,7 @@ logger = logging.getLogger("storm_desk.llm")
 GEMINI_FREE_MODELS: list[dict[str, str]] = [
     {"id": "gemini-3.1-flash-lite", "label": "Gemini 3.1 Flash-Lite (500 RPD)"},
     {"id": "gemini-3.5-flash-lite", "label": "Gemini 3.5 Flash-Lite (500 RPD)"},
-    {"id": "gemini-3-flash-preview", "label": "Gemini 3 Flash Preview (20 RPD)"},
-    {"id": "gemini-3.6-flash", "label": "Gemini 3.6 Flash (20 RPD)"},
-    {"id": "gemini-3.8-flash", "label": "Gemini 3.8 Flash (20 RPD)"},
     {"id": "gemini-helium", "label": "Gemini Helium (20 RPD)"},
-    {"id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen (20 RPD)"},
 ]
 
 GROQ_FREE_MODELS: list[dict[str, str]] = [
