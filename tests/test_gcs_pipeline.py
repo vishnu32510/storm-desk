@@ -9,6 +9,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
+from backend.slack import notify_extraction_complete, notify_single_query_result
 from extraction.extract import _load_existing_ids, _resolve_shard_target
 
 
@@ -179,3 +180,84 @@ def test_pubsub_ingest_filters_and_triggers_job(tmp_path: Path, monkeypatch) -> 
             assert body["object"] == "raw/new_batch_2026.csv"
             assert body["execution"] == "exec-123"
             mock_trigger.assert_called_once_with("raw/new_batch_2026.csv")
+
+
+def test_slack_notification_formatting_and_dispatch(tmp_path: Path) -> None:
+    posted: list[dict] = []
+
+    class _FakeResp:
+        def raise_for_status(self) -> None:
+            return None
+
+    def _fake_post(url: str, json: dict, timeout: float):
+        posted.append({"url": url, "json": json, "timeout": timeout})
+        return _FakeResp()
+
+    with patch("backend.slack.httpx.post", side_effect=_fake_post):
+        ok_ext = notify_extraction_complete(
+            source="raw/extra.csv",
+            total_valid=301,
+            failed_ids=[],
+            synced=True,
+            provider="gemini",
+            model="gemini-3.1-flash-lite",
+            public_url="https://example.run.app",
+            webhook_url="https://hooks.slack.com/services/T00/B00/XXXX",
+        )
+        ok_qa = notify_single_query_result(
+            "How many hail reports?",
+            {
+                "answer": "There are 25 hail reports.",
+                "planner_used": "direct:gemini (gemini-3.1-flash-lite)",
+                "reports": [{"id": "SD-0025"}],
+                "sources": [{"id": "SD-0025", "quote": "golfball size"}],
+            },
+            public_url="https://example.run.app",
+            webhook_url="https://hooks.slack.com/services/T00/B00/XXXX",
+        )
+
+    assert ok_ext is True
+    assert ok_qa is True
+    assert len(posted) == 2
+    assert "raw/extra.csv" in posted[0]["json"]["text"]
+    assert "Live SQLite synced" in posted[0]["json"]["text"]
+    assert "How many hail reports?" in posted[1]["json"]["text"]
+    assert "SD-0025" in posted[1]["json"]["text"]
+
+
+def test_single_query_api_schedules_slack_notification(tmp_path: Path) -> None:
+    raw_dir = tmp_path / "raw"
+    out_dir = tmp_path / "out"
+    raw_dir.mkdir()
+    out_dir.mkdir()
+    (raw_dir / "seed.csv").write_text(
+        "id,state,county,date,time,lat,lon,text\n"
+        'SD-9001,Texas,Travis,2025-05-01,14:00,30.26,-97.74,"A tornado touched down near Austin."\n',
+        encoding="utf-8",
+    )
+    (out_dir / "records.jsonl").write_text(
+        _make_record("SD-9001", "A tornado touched down near Austin.", "Tornado", "tornado") + "\n",
+        encoding="utf-8",
+    )
+
+    app = create_app(csv_path=raw_dir, jsonl_path=out_dir, db_path=tmp_path / "db.sqlite")
+    fake_answer = {
+        "answer": "Found 1 tornado report: SD-9001.",
+        "planner_used": "direct:gemini (gemini-3.1-flash-lite)",
+        "sources": [{"id": "SD-9001", "quote": "tornado"}],
+        "reports": [{"id": "SD-9001"}],
+        "map_stats": {"total_matching": 1, "mapped_count": 1, "unmapped_count": 0},
+        "stats": {},
+    }
+
+    with (
+        patch("backend.app.answer_question_direct", return_value=fake_answer),
+        patch("backend.app.notify_single_query_result") as mock_slack,
+        TestClient(app) as client,
+    ):
+        resp = client.post("/api/ask", json={"question": "Show tornado reports", "engine": "planner"})
+        assert resp.status_code == 200
+        mock_slack.assert_called_once()
+        args, _ = mock_slack.call_args
+        assert args[0] == "Show tornado reports"
+        assert args[1]["answer"] == fake_answer["answer"]

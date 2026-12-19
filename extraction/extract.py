@@ -31,6 +31,7 @@ from typing import Any
 import httpx
 from dotenv import load_dotenv
 
+from backend.slack import notify_extraction_complete
 from extraction.prompts import (
     SYSTEM_PROMPT,
     build_batch_user_prompt,
@@ -737,7 +738,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Scoped extraction to Pub/Sub object: {candidate}")
             csv_target = candidate
 
-    _, failed = extract_all(
+    total_valid, failed = extract_all(
         csv_path=csv_target,
         out_path=args.out,
         provider=args.provider,
@@ -749,9 +750,17 @@ def main(argv: list[str] | None = None) -> int:
         limit=args.limit,
         metrics_path=args.metrics_log,
     )
-    _notify_web_sync(
+    synced = _notify_web_sync(
         os.getenv("STORM_SYNC_URL"),
         os.getenv("INTERNAL_SYNC_TOKEN"),
+    )
+    notify_extraction_complete(
+        source=target_obj or str(csv_target),
+        total_valid=total_valid,
+        failed_ids=failed,
+        synced=synced,
+        provider=args.provider,
+        model=args.model or os.getenv("GEMINI_EXTRACT_MODEL") or os.getenv("GEMINI_MODEL"),
     )
     return 0 if not failed else 1
 

@@ -59,6 +59,14 @@ gcloud secrets add-iam-policy-binding INTERNAL_SYNC_TOKEN \
   --role="roles/secretmanager.secretAccessor" \
   --quiet >/dev/null
 
+if gcloud secrets describe SLACK_WEBHOOK_URL --project="${PROJECT_ID}" >/dev/null 2>&1; then
+  gcloud secrets add-iam-policy-binding SLACK_WEBHOOK_URL \
+    --project="${PROJECT_ID}" \
+    --member="serviceAccount:${SA_EMAIL}" \
+    --role="roles/secretmanager.secretAccessor" \
+    --quiet >/dev/null
+fi
+
 echo "==> Seeding initial dataset into gs://${BUCKET}/{raw,out,metrics}/..."
 gcloud storage cp "${ROOT_DIR}/data/source/storm_reports.csv" "gs://${BUCKET}/raw/storm_reports.csv"
 gcloud storage cp "${ROOT_DIR}/data/out/records.jsonl" "gs://${BUCKET}/out/records.jsonl"

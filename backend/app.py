@@ -23,7 +23,7 @@ from typing import Any, Literal
 
 import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -40,6 +40,7 @@ from backend.db import (
 from backend.qa import answer_question
 from backend.qa.adk_agent import StormDeskADKService
 from backend.qa.direct_agent import answer_question_direct
+from backend.slack import notify_single_query_result
 
 load_dotenv()
 
@@ -307,7 +308,7 @@ def create_app(
             conn.close()
 
     @app.post("/api/ask")
-    async def ask(payload: AskRequest) -> dict[str, Any]:
+    async def ask(payload: AskRequest, background_tasks: BackgroundTasks) -> dict[str, Any]:
         # Both engines share the exact same read-only SQLite + FTS5 tools:
         # - engine="adk"     -> Google ADK agent with multi-turn session memory
         # - engine="planner" -> Native direct HTTP tool-calling loop (no ADK, no memory)
@@ -331,12 +332,14 @@ def create_app(
                     provider=payload.provider,
                     model=payload.model,
                 )
-            return await answer_question_direct(
+            result = await answer_question_direct(
                 app.state.db_path,
                 payload.question,
                 provider=payload.provider,
                 model=payload.model,
             )
+            background_tasks.add_task(notify_single_query_result, payload.question, result)
+            return result
         except Exception as exc:
             logger.warning(
                 "[ASK][FALLBACK] engine=%s provider=%s model=%s err=%s",
@@ -353,6 +356,8 @@ def create_app(
             fallback["planner_used"] = f"{fallback['planner_used']} (offline fallback)"
             fallback["session_id"] = payload.session_id if payload.engine == "adk" else None
             fallback.setdefault("stats", {})["fallback_reason"] = str(exc)[:200]
+            if payload.engine == "planner":
+                background_tasks.add_task(notify_single_query_result, payload.question, fallback)
             return fallback
 
     @app.delete("/api/sessions/{session_id}")

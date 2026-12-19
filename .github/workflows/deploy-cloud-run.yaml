@@ -67,8 +67,8 @@ jobs:
             --service-account "${{ secrets.GCP_SA_CLIENT_EMAIL }}" \
             --add-volume "name=gcs-data,type=cloud-storage,bucket=${{ env.GCS_BUCKET }}" \
             --add-volume-mount "volume=gcs-data,mount-path=/mnt/gcs" \
-            --set-env-vars "LLM_PROVIDER=gemini,GEMINI_MODEL=gemini-3.1-flash-lite,GEMINI_QA_MODEL=gemini-3.1-flash-lite,GEMINI_EXTRACT_MODEL=gemini-3.1-flash-lite,GROQ_MODEL=openai/gpt-oss-120b,STORM_CSV_PATH=/mnt/gcs/raw,STORM_JSONL_PATH=/mnt/gcs/out,STORM_METRICS_PATH=/mnt/gcs/metrics,STORM_DB_PATH=/tmp/storm_desk.db,GCS_DATA_BUCKET=${{ env.GCS_BUCKET }},GCP_PROJECT_ID=${{ env.PROJECT_ID }},GCP_REGION=${{ env.REGION }},EXTRACT_JOB_NAME=${{ env.EXTRACT_JOB }},PUBSUB_PUSH_SA_EMAIL=${{ secrets.GCP_SA_CLIENT_EMAIL }}" \
-            --set-secrets "GEMINI_API_KEY=GEMINI_API_KEY:latest,GROQ_API_KEY=GROQ_API_KEY:latest,INTERNAL_SYNC_TOKEN=INTERNAL_SYNC_TOKEN:latest"
+            --set-env-vars "LLM_PROVIDER=gemini,GEMINI_MODEL=gemini-3.1-flash-lite,GEMINI_QA_MODEL=gemini-3.1-flash-lite,GEMINI_EXTRACT_MODEL=gemini-3.1-flash-lite,GROQ_MODEL=openai/gpt-oss-120b,STORM_CSV_PATH=/mnt/gcs/raw,STORM_JSONL_PATH=/mnt/gcs/out,STORM_METRICS_PATH=/mnt/gcs/metrics,STORM_DB_PATH=/tmp/storm_desk.db,GCS_DATA_BUCKET=${{ env.GCS_BUCKET }},GCP_PROJECT_ID=${{ env.PROJECT_ID }},GCP_REGION=${{ env.REGION }},EXTRACT_JOB_NAME=${{ env.EXTRACT_JOB }},PUBSUB_PUSH_SA_EMAIL=${{ secrets.GCP_SA_CLIENT_EMAIL }},STORM_PUBLIC_URL=https://storm-desk-web-gcs-5vta4wvhnq-uc.a.run.app" \
+            --set-secrets "GEMINI_API_KEY=GEMINI_API_KEY:latest,GROQ_API_KEY=GROQ_API_KEY:latest,INTERNAL_SYNC_TOKEN=INTERNAL_SYNC_TOKEN:latest,SLACK_WEBHOOK_URL=SLACK_WEBHOOK_URL:latest"
 
       - name: Deploy Cloud Run Extraction Job (GCS Shards + Live Sync Webhook)
         run: |
@@ -87,5 +87,5 @@ jobs:
             --service-account "${{ secrets.GCP_SA_CLIENT_EMAIL }}" \
             --add-volume "name=gcs-data,type=cloud-storage,bucket=${{ env.GCS_BUCKET }}" \
             --add-volume-mount "volume=gcs-data,mount-path=/mnt/gcs" \
-            --set-env-vars "LLM_PROVIDER=gemini,GEMINI_EXTRACT_MODEL=gemini-3.1-flash-lite,GCS_MOUNT_PATH=/mnt/gcs,STORM_SYNC_URL=${WEB_URL}/internal/sync" \
-            --set-secrets "GEMINI_API_KEY=GEMINI_API_KEY:latest,GROQ_API_KEY=GROQ_API_KEY:latest,INTERNAL_SYNC_TOKEN=INTERNAL_SYNC_TOKEN:latest"
+            --set-env-vars "LLM_PROVIDER=gemini,GEMINI_EXTRACT_MODEL=gemini-3.1-flash-lite,GCS_MOUNT_PATH=/mnt/gcs,STORM_SYNC_URL=${WEB_URL}/internal/sync,STORM_PUBLIC_URL=${WEB_URL}" \
+            --set-secrets "GEMINI_API_KEY=GEMINI_API_KEY:latest,GROQ_API_KEY=GROQ_API_KEY:latest,INTERNAL_SYNC_TOKEN=INTERNAL_SYNC_TOKEN:latest,SLACK_WEBHOOK_URL=SLACK_WEBHOOK_URL:latest"
