@@ -37,7 +37,7 @@ from extraction.prompts import (
     build_retry_user_prompt,
 )
 from extraction.schema import StormRecord
-from extraction.validator import load_reports_csv, resolve_csv_files, validate_record
+from extraction.validator import load_reports_csv, resolve_csv_files, resolve_jsonl_files, validate_record
 
 
 def _redact_secrets(msg: str) -> str:
@@ -238,23 +238,49 @@ class LLMClient:
 
 
 def _load_existing_ids(jsonl_path: Path) -> set[str]:
-    """Stream records.jsonl line-by-line and collect only already-extracted IDs."""
+    """Stream one `.jsonl` file or all `*.jsonl` shards in a directory and collect extracted IDs."""
     ids: set[str] = set()
-    if not jsonl_path.exists():
-        return ids
-    with jsonl_path.open("r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                raw = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            rid = raw.get("id")
-            if isinstance(rid, str) and rid:
-                ids.add(rid)
+    for shard in resolve_jsonl_files(jsonl_path):
+        with shard.open("r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    raw = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                rid = raw.get("id")
+                if isinstance(rid, str) and rid:
+                    ids.add(rid)
     return ids
+
+
+def _resolve_shard_target(target_path: Path, default_stem: str, run_id: str) -> tuple[Path, bool]:
+    """Return `(write_path, is_shard_dir)` supporting both single JSONL files and shard directories."""
+    if target_path.is_dir() or target_path.suffix.lower() != ".jsonl":
+        target_path.mkdir(parents=True, exist_ok=True)
+        safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", default_stem).strip("_") or "shard"
+        return target_path / f"{safe_stem}_{run_id}.jsonl", True
+    return target_path, False
+
+
+def _notify_web_sync(sync_url: str | None, sync_token: str | None) -> bool:
+    """Optionally trigger POST /internal/sync on the web service for zero-redeploy SQLite refresh."""
+    url = (sync_url or "").strip()
+    if not url:
+        return False
+    headers = {"Content-Type": "application/json"}
+    if sync_token and sync_token.strip():
+        headers["X-Internal-Sync-Token"] = sync_token.strip()
+    try:
+        resp = httpx.post(url, headers=headers, json={}, timeout=60.0)
+        resp.raise_for_status()
+        print(f"Triggered live SQLite sync at {url}: {resp.text[:240]}")
+        return True
+    except Exception as exc:
+        print(f"Warning: live SQLite sync webhook failed ({url}): {_redact_secrets(str(exc))}", file=sys.stderr)
+        return False
 
 
 def _count_csv_targets(
@@ -428,6 +454,11 @@ def extract_all(
 
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     prompt_sha256 = hashlib.sha256(SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:12]
+    shard_stem = csv_path.stem if csv_path.is_file() else "records"
+    write_out_path, is_shard_out = _resolve_shard_target(out_path, shard_stem, run_id)
+    write_metrics_path: Path | None = None
+    if metrics_path is not None:
+        write_metrics_path, _ = _resolve_shard_target(metrics_path, "run", run_id)
     run_start = time.perf_counter()
     total_batches = (pending_count + batch_size - 1) // batch_size
     failed_ids: list[str] = []
@@ -589,7 +620,7 @@ def extract_all(
 
             # O(b) append-only checkpoint after every batch (avoids O(N^2/b) full rewrites)
             if batch_new_records:
-                _append_records(out_path, batch_new_records)
+                _append_records(write_out_path, batch_new_records)
                 any_written = True
 
             total_batch_duration_s = round(time.perf_counter() - batch_start, 3)
@@ -597,7 +628,7 @@ def extract_all(
             _add_usage(run_usage, batch_usage)
 
             _append_metrics_log(
-                metrics_path,
+                write_metrics_path,
                 {
                     "type": "batch",
                     "run_id": run_id,
@@ -631,9 +662,9 @@ def extract_all(
             if delay_seconds > 0 and batch_index < total_batches:
                 time.sleep(delay_seconds)
     finally:
-        # Compact/deduplicate only when --ids re-extracted existing rows
-        if any_written and only_id_set is not None:
-            _compact_jsonl_dedup(out_path)
+        # Compact/deduplicate only when --ids re-extracted existing rows into a single file
+        if any_written and only_id_set is not None and not is_shard_out:
+            _compact_jsonl_dedup(write_out_path)
         llm.close()
 
     total_duration_s = round(time.perf_counter() - run_start, 3)
@@ -641,7 +672,7 @@ def extract_all(
     avg_per_report_s = round(total_duration_s / processed_count, 3) if processed_count else 0.0
     rows_per_sec = round(processed_count / max(total_duration_s, 0.001), 3) if processed_count else 0.0
     _append_metrics_log(
-        metrics_path,
+        write_metrics_path,
         {
             "type": "run_summary",
             "run_id": run_id,
@@ -667,8 +698,10 @@ def extract_all(
         f"Valid saved: {len(existing_ids)}/{total_csv_rows} | Failed: {len(failed_ids)} | "
         f"Retries: {total_retries} | Tokens: {run_usage['total_tokens']:,}"
     )
-    if metrics_path is not None:
-        print(f"Batch timing & token telemetry appended to: {metrics_path}")
+    if write_metrics_path is not None:
+        print(f"Batch timing & token telemetry appended to: {write_metrics_path}")
+    if any_written:
+        print(f"Validated JSONL records written to: {write_out_path}")
     if failed_ids:
         print(f"Failed IDs (re-run with --ids {' '.join(failed_ids)}): {failed_ids}", file=sys.stderr)
     return len(existing_ids), failed_ids
@@ -694,8 +727,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--limit", type=int, default=None, help="Optional cap on number of reports to process")
     args = parser.parse_args(argv)
 
+    csv_target = args.csv
+    target_obj = os.getenv("TARGET_CSV_OBJECT", "").strip()
+    gcs_mount = os.getenv("GCS_MOUNT_PATH", "").strip()
+    if target_obj and gcs_mount:
+        candidate = (Path(gcs_mount) / target_obj.lstrip("/")).resolve()
+        mount_root = Path(gcs_mount).resolve()
+        if mount_root in candidate.parents and candidate.exists():
+            print(f"Scoped extraction to Pub/Sub object: {candidate}")
+            csv_target = candidate
+
     _, failed = extract_all(
-        csv_path=args.csv,
+        csv_path=csv_target,
         out_path=args.out,
         provider=args.provider,
         model=args.model,
@@ -705,6 +748,10 @@ def main(argv: list[str] | None = None) -> int:
         only_ids=args.ids,
         limit=args.limit,
         metrics_path=args.metrics_log,
+    )
+    _notify_web_sync(
+        os.getenv("STORM_SYNC_URL"),
+        os.getenv("INTERNAL_SYNC_TOKEN"),
     )
     return 0 if not failed else 1
 

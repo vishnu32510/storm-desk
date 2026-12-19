@@ -11,16 +11,21 @@ Serves:
 
 from __future__ import annotations
 
+import base64
+import hmac
+import json
 import logging
 import os
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
+import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -66,6 +71,111 @@ class AskRequest(BaseModel):
     model: str | None = Field(default=None, max_length=120)
 
 
+def _verify_internal_auth(request: Request) -> None:
+    """Authenticate internal sync / Pub/Sub push calls via shared token or Google OIDC JWT."""
+    expected_token = os.getenv("INTERNAL_SYNC_TOKEN", "").strip()
+    expected_sa = os.getenv("PUBSUB_PUSH_SA_EMAIL", "").strip().lower()
+
+    provided_token = request.headers.get("X-Internal-Sync-Token", "").strip()
+    if expected_token and provided_token and hmac.compare_digest(provided_token, expected_token):
+        return
+
+    auth_header = request.headers.get("Authorization", "").strip()
+    if expected_sa and auth_header.lower().startswith("bearer "):
+        id_token = auth_header[7:].strip()
+        if id_token:
+            try:
+                resp = httpx.get(
+                    "https://oauth2.googleapis.com/tokeninfo",
+                    params={"id_token": id_token},
+                    timeout=5.0,
+                )
+                if resp.status_code == 200:
+                    claims = resp.json()
+                    email = str(claims.get("email") or "").strip().lower()
+                    verified = str(claims.get("email_verified") or "").lower() == "true"
+                    if verified and email == expected_sa:
+                        return
+            except Exception as exc:
+                logger.warning("[AUTH] OIDC verification failed: %s", str(exc)[:160])
+
+    if not expected_token and not expected_sa:
+        raise HTTPException(
+            status_code=503,
+            detail="Internal auth is not configured (set INTERNAL_SYNC_TOKEN or PUBSUB_PUSH_SA_EMAIL).",
+        )
+    raise HTTPException(status_code=401, detail="Unauthorized internal request.")
+
+
+def _parse_gcs_pubsub_event(body: dict[str, Any]) -> tuple[str, str, str]:
+    """Extract `(event_type, bucket_id, object_id)` from a GCS Pub/Sub push envelope."""
+    message = body.get("message") if isinstance(body.get("message"), dict) else {}
+    attrs = message.get("attributes") if isinstance(message.get("attributes"), dict) else {}
+
+    event_type = str(attrs.get("eventType") or "")
+    bucket_id = str(attrs.get("bucketId") or "")
+    object_id = str(attrs.get("objectId") or "")
+
+    if (not bucket_id or not object_id) and isinstance(message.get("data"), str):
+        try:
+            decoded = json.loads(base64.b64decode(message["data"]).decode("utf-8"))
+            if isinstance(decoded, dict):
+                bucket_id = bucket_id or str(decoded.get("bucket") or "")
+                object_id = object_id or str(decoded.get("name") or "")
+        except Exception:
+            pass
+
+    return event_type, bucket_id, object_id
+
+
+def _trigger_cloud_run_extract_job(object_id: str) -> dict[str, Any]:
+    """Trigger the Cloud Run Extraction Job via Cloud Run Jobs v2 REST API using Metadata token."""
+    project_id = os.getenv("GCP_PROJECT_ID", "").strip()
+    region = os.getenv("GCP_REGION", "us-central1").strip()
+    job_name = os.getenv("EXTRACT_JOB_NAME", "").strip()
+    if not project_id or not job_name:
+        raise HTTPException(
+            status_code=503,
+            detail="Cloud Run Job trigger not configured (set GCP_PROJECT_ID and EXTRACT_JOB_NAME).",
+        )
+
+    token_resp = httpx.get(
+        "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
+        headers={"Metadata-Flavor": "Google"},
+        timeout=5.0,
+    )
+    token_resp.raise_for_status()
+    access_token = token_resp.json()["access_token"]
+
+    run_url = f"https://run.googleapis.com/v2/projects/{project_id}/locations/{region}/jobs/{job_name}:run"
+    payload = {
+        "overrides": {
+            "containerOverrides": [
+                {
+                    "env": [
+                        {"name": "TARGET_CSV_OBJECT", "value": object_id},
+                    ]
+                }
+            ]
+        }
+    }
+    resp = httpx.post(
+        run_url,
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json",
+        },
+        json=payload,
+        timeout=15.0,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    return {
+        "job": job_name,
+        "execution": data.get("metadata", {}).get("name") or data.get("name") or "started",
+    }
+
+
 def create_app(
     csv_path: Path = CSV_PATH,
     jsonl_path: Path = JSONL_PATH,
@@ -89,6 +199,7 @@ def create_app(
         app.state.csv_path = csv_path
         app.state.jsonl_path = jsonl_path
         app.state.metrics_path = resolved_metrics
+        app.state.sync_lock = threading.Lock()
         app.state.adk_service = StormDeskADKService()
         yield
 
@@ -118,6 +229,7 @@ def create_app(
         adk_ready = len(catalog["providers"]) > 0
         return {
             "status": "ok",
+            "data_source": "gcs" if str(app.state.csv_path).startswith("/mnt/gcs") else "local",
             "llm_provider": catalog["default_provider"],
             "qa_model": catalog["default_model"],
             "agent_model": catalog["default_model"],
@@ -125,6 +237,62 @@ def create_app(
             "extract_model": os.getenv("GEMINI_EXTRACT_MODEL") or os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite"),
             **stats,
         }
+
+    @app.post("/internal/sync")
+    def internal_sync(request: Request) -> dict[str, Any]:
+        """Incrementally resync local SQLite + FTS5 from mounted CSV/JSONL/metrics directories."""
+        _verify_internal_auth(request)
+        with app.state.sync_lock:
+            stats = init_db(
+                csv_path=app.state.csv_path,
+                jsonl_path=app.state.jsonl_path,
+                db_path=app.state.db_path,
+                metrics_path=app.state.metrics_path,
+            )
+        logger.info(
+            "[SYNC] Refreshed SQLite from %s + %s -> total=%s extracted=%s",
+            app.state.csv_path,
+            app.state.jsonl_path,
+            stats.get("total_reports"),
+            stats.get("extracted_reports"),
+        )
+        return {"status": "synced", **stats}
+
+    @app.post("/internal/pubsub-ingest")
+    async def pubsub_ingest(request: Request) -> JSONResponse:
+        """Handle GCS OBJECT_FINALIZE Pub/Sub push for raw/*.csv and trigger Cloud Run Job."""
+        _verify_internal_auth(request)
+        body = await request.json()
+        event_type, bucket_id, object_id = _parse_gcs_pubsub_event(body)
+        expected_bucket = os.getenv("GCS_DATA_BUCKET", "").strip()
+
+        if event_type and event_type != "OBJECT_FINALIZE":
+            return JSONResponse(
+                status_code=200,
+                content={"status": "ignored", "reason": f"eventType={event_type}"},
+            )
+        if expected_bucket and bucket_id and bucket_id != expected_bucket:
+            return JSONResponse(
+                status_code=200,
+                content={"status": "ignored", "reason": f"bucket={bucket_id}"},
+            )
+        if (
+            not object_id
+            or ".." in object_id
+            or not object_id.startswith("raw/")
+            or not object_id.lower().endswith(".csv")
+        ):
+            return JSONResponse(
+                status_code=200,
+                content={"status": "ignored", "reason": f"object={object_id!r}"},
+            )
+
+        logger.info("[PUBSUB] Received new CSV upload gs://%s/%s -> triggering extract job", bucket_id, object_id)
+        job_info = _trigger_cloud_run_extract_job(object_id)
+        return JSONResponse(
+            status_code=202,
+            content={"status": "triggered", "bucket": bucket_id, "object": object_id, **job_info},
+        )
 
     @app.get("/api/models")
     def models() -> dict[str, Any]:

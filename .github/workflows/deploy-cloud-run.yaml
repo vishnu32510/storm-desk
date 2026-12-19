@@ -1,21 +1,22 @@
-name: Build and Deploy Storm Desk to Cloud Run
+name: Build and Deploy Storm Desk (GCS + Pub/Sub Preview)
 
 on:
   workflow_dispatch:
   push:
     branches:
-      - main
+      - feat/gcs-pubsub-ingestion
 
 env:
   PROJECT_ID: storm-desk-261218
   REGION: us-central1
   AR_REPO: storm-desk-repo
-  IMAGE_NAME: storm-desk
-  WEB_SERVICE: storm-desk-web
-  EXTRACT_JOB: storm-desk-extract
+  IMAGE_NAME: storm-desk-gcs
+  WEB_SERVICE: storm-desk-web-gcs
+  EXTRACT_JOB: storm-desk-extract-gcs
+  GCS_BUCKET: storm-desk-data-261218
 
 jobs:
-  build-and-deploy:
+  build-and-deploy-gcs:
     permissions:
       contents: read
       id-token: write
@@ -47,7 +48,7 @@ jobs:
             "${IMAGE_URI}:latest" \
             --quiet
 
-      - name: Deploy Cloud Run Web Service (FastAPI + ADK + React UI + SQLite/FTS5)
+      - name: Deploy Cloud Run Web Service (GCS Volume Mount + Live SQLite Sync)
         run: |
           IMAGE_URI="${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.IMAGE_NAME }}:${{ github.sha }}"
           gcloud run deploy "${{ env.WEB_SERVICE }}" \
@@ -55,6 +56,7 @@ jobs:
             --region "${{ env.REGION }}" \
             --project "${{ env.PROJECT_ID }}" \
             --platform managed \
+            --execution-environment gen2 \
             --allow-unauthenticated \
             --port 8080 \
             --memory 1Gi \
@@ -63,22 +65,27 @@ jobs:
             --max-instances 1 \
             --session-affinity \
             --service-account "${{ secrets.GCP_SA_CLIENT_EMAIL }}" \
-            --set-env-vars "LLM_PROVIDER=gemini,GEMINI_MODEL=gemini-3.1-flash-lite,GEMINI_QA_MODEL=gemini-3.1-flash-lite,GEMINI_EXTRACT_MODEL=gemini-3.1-flash-lite,GROQ_MODEL=openai/gpt-oss-120b" \
-            --set-secrets "GEMINI_API_KEY=GEMINI_API_KEY:latest,GROQ_API_KEY=GROQ_API_KEY:latest"
+            --add-volume "name=gcs-data,type=cloud-storage,bucket=${{ env.GCS_BUCKET }}" \
+            --add-volume-mount "volume=gcs-data,mount-path=/mnt/gcs" \
+            --set-env-vars "LLM_PROVIDER=gemini,GEMINI_MODEL=gemini-3.1-flash-lite,GEMINI_QA_MODEL=gemini-3.1-flash-lite,GEMINI_EXTRACT_MODEL=gemini-3.1-flash-lite,GROQ_MODEL=openai/gpt-oss-120b,STORM_CSV_PATH=/mnt/gcs/raw,STORM_JSONL_PATH=/mnt/gcs/out,STORM_METRICS_PATH=/mnt/gcs/metrics,STORM_DB_PATH=/tmp/storm_desk.db,GCS_DATA_BUCKET=${{ env.GCS_BUCKET }},GCP_PROJECT_ID=${{ env.PROJECT_ID }},GCP_REGION=${{ env.REGION }},EXTRACT_JOB_NAME=${{ env.EXTRACT_JOB }},PUBSUB_PUSH_SA_EMAIL=${{ secrets.GCP_SA_CLIENT_EMAIL }}" \
+            --set-secrets "GEMINI_API_KEY=GEMINI_API_KEY:latest,GROQ_API_KEY=GROQ_API_KEY:latest,INTERNAL_SYNC_TOKEN=INTERNAL_SYNC_TOKEN:latest"
 
-      - name: Deploy Cloud Run Extraction Job (reuses same image)
+      - name: Deploy Cloud Run Extraction Job (GCS Shards + Live Sync Webhook)
         run: |
           IMAGE_URI="${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.IMAGE_NAME }}:${{ github.sha }}"
+          WEB_URL="$(gcloud run services describe "${{ env.WEB_SERVICE }}" --region "${{ env.REGION }}" --project "${{ env.PROJECT_ID }}" --format='value(status.url)')"
           gcloud run jobs deploy "${{ env.EXTRACT_JOB }}" \
             --image "${IMAGE_URI}" \
             --region "${{ env.REGION }}" \
             --project "${{ env.PROJECT_ID }}" \
             --command "uv" \
-            --args "run,python,-m,extraction.extract,--provider,gemini,--batch-size,10" \
+            --args "run,python,-m,extraction.extract,--csv,/mnt/gcs/raw,--out,/mnt/gcs/out,--metrics-log,/mnt/gcs/metrics,--provider,gemini,--batch-size,10" \
             --memory 1Gi \
             --cpu 1 \
             --max-retries 0 \
             --task-timeout 30m \
             --service-account "${{ secrets.GCP_SA_CLIENT_EMAIL }}" \
-            --set-env-vars "LLM_PROVIDER=gemini,GEMINI_EXTRACT_MODEL=gemini-3.1-flash-lite" \
-            --set-secrets "GEMINI_API_KEY=GEMINI_API_KEY:latest,GROQ_API_KEY=GROQ_API_KEY:latest"
+            --add-volume "name=gcs-data,type=cloud-storage,bucket=${{ env.GCS_BUCKET }}" \
+            --add-volume-mount "volume=gcs-data,mount-path=/mnt/gcs" \
+            --set-env-vars "LLM_PROVIDER=gemini,GEMINI_EXTRACT_MODEL=gemini-3.1-flash-lite,GCS_MOUNT_PATH=/mnt/gcs,STORM_SYNC_URL=${WEB_URL}/internal/sync" \
+            --set-secrets "GEMINI_API_KEY=GEMINI_API_KEY:latest,GROQ_API_KEY=GROQ_API_KEY:latest,INTERNAL_SYNC_TOKEN=INTERNAL_SYNC_TOKEN:latest"
