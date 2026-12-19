@@ -21,7 +21,7 @@ for ROLE in \
   roles/cloudbuild.builds.editor \
   roles/logging.viewer \
   roles/logging.logWriter \
-  roles/artifactregistry.writer \
+  roles/artifactregistry.repoAdmin \
   roles/storage.admin \
   roles/secretmanager.secretAccessor \
   roles/iam.serviceAccountUser; do

@@ -2,6 +2,9 @@
 
 Source-grounded underwriting intelligence over NOAA 2025 US storm reports, built using free tools only.
 
+- **Live Demo (Google Cloud Run):** https://storm-desk-web-5vta4wvhnq-uc.a.run.app *(custom domain: https://stormdesk.vishnupriyan.dev)*
+- **Pipeline Telemetry:** https://storm-desk-web-5vta4wvhnq-uc.a.run.app/metrics
+
 ## Start the App in One Command
 
 ```bash
