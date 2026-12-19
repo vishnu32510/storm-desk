@@ -1,0 +1,26 @@
+# Never bake local secrets, git metadata, or dev caches into Docker images
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+.venv
+__pycache__
+*.py[cod]
+.pytest_cache
+.ipynb_checkpoints
+.adk
+.DS_Store
+
+# Built inside multi-stage Dockerfile
+frontend/node_modules
+frontend/dist
+
+# Rebuilt cleanly inside image
+data/db
+data/out/records_sample*.jsonl
+
+# Docs & tests not needed in runtime container
+docs
+tests
+extraction/explore_reports.ipynb
