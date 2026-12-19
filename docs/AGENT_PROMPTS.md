@@ -19,7 +19,7 @@ This file records prompts given to the AI coding agent during Storm Desk develop
 - **Human review / correction:** Created gitignored `.env`, built `backend/db.py` (SQLite + FTS5 + normalized `report_damaged`, preserving blank coordinates as SQL `NULL`), `backend/planner.py` (direct Pydantic `QueryPlan` with free-tier LLM + deterministic zero-key heuristic fallback + refusal guardrails), `backend/qa_engine.py` (parameterized SQL analytics + verbatim quote citations), and `backend/app.py` (FastAPI routes + test suite).
 
 ## Phase 5: Model Selection & React + Leaflet Single-Page UI (Steps 7–8)
-- **Prompt 5:** Checked `healthlab` / `acep-jobs` reference repos, configured Gemini API key (benchmarked available models), and asked to split extraction vs. Q&A models (`gemini-4-helium` for extraction, `gemini-3.1-flash-lite` for fast Q&A) without running full extraction yet, and build the React + Leaflet UI.
+- **Prompt 5:** Reviewed a personal reference repo's batch-job structure, configured the Gemini API key (benchmarked available models), and asked to split extraction vs. Q&A models (`gemini-4-helium` for extraction, `gemini-3.1-flash-lite` for fast Q&A) without running full extraction yet, and build the React + Leaflet UI.
 - **Human review / correction:** Split `GEMINI_EXTRACT_MODEL` and `GEMINI_QA_MODEL` in `.env`/`.env.example`, hardened Gemini 3/4 response parsing to skip `thought` parts, built React + Vite + Tailwind + `react-leaflet` UI (`AnswerCard`, `ReportsTable`, `StormMap` skipping null coords, `ReportDrawer` with verbatim quote highlights), `./start.sh`, and `README.md`.
 
 ## Phase 6: Q&A Engine Refactor (`backend/qa/`)
@@ -31,7 +31,7 @@ This file records prompts given to the AI coding agent during Storm Desk develop
 - **Human review / correction:** Added deterministic parsers & exact-match checks in `extraction/validator.py` for `knots × 1.15` (and `mph`), dollar unit multipliers (`K`/`thousand`, `M`/`million`, `B`/`billion`, plus multi-figure sums like `SD-0056`), and the NOAA hail-size lookup table (`pea`..`DVD` + decimal/fractional inches), verified with unit tests and existing `records.jsonl`.
 
 ## Phase 8: Extraction Telemetry (`extraction_runs.jsonl` → SQLite → `/metrics`)
-- **Prompt 8:** Asked for separate batch-timing & token telemetry inspired by `acep` jobs (`prompt_sha256`, `response_id`, `thoughts_tokens`, `retry_details`, `rows_per_sec`), loaded from git-tracked `extraction_runs.jsonl` into SQLite on startup and exposed via `/api/metrics` + a dedicated `/metrics` UI page.
+- **Prompt 8:** Asked for separate batch-timing & token telemetry inspired by a previous batch-pipeline reference repo (`prompt_sha256`, `response_id`, `thoughts_tokens`, `retry_details`, `rows_per_sec`), loaded from git-tracked `extraction_runs.jsonl` into SQLite on startup and exposed via `/api/metrics` + a dedicated `/metrics` UI page.
 - **Human review / correction:** Kept `records.jsonl` untouched for auto-scoring, added `extraction_runs` & `extraction_batches` SQLite tables in `backend/db.py`, exposed `GET /api/metrics` and SPA `/metrics` in `backend/app.py`, and built `MetricsPage.tsx` (KPI cards, inline batch latency bars, token breakdown, and deterministic validator retry audit log).
 
 ## Phase 9: Full 300-Report Extraction, Step 4 Audit & 12-Query QA
