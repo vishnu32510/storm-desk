@@ -326,35 +326,34 @@ export default function App() {
     <div className="min-h-screen bg-slate-50 text-slate-900">
       {/* Top Header */}
       <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2 px-4 py-2.5 sm:px-5 lg:flex-nowrap">
+          <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
               onClick={() => navigate("/")}
-              className="flex items-center gap-2.5 text-left"
+              className="flex shrink-0 items-center gap-2 text-left"
             >
-              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-900 text-white shadow-sm">
-                <CloudLightning className="h-5 w-5" />
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-white shadow-sm">
+                <CloudLightning className="h-4 w-4" />
               </div>
-              <div>
-                <h1 className="text-base font-bold tracking-tight text-slate-900">
+              <div className="leading-tight">
+                <h1 className="text-sm font-bold tracking-tight text-slate-900">
                   Storm Desk
                 </h1>
-                <p className="text-[11px] text-slate-500">
-                  Source-grounded underwriting over{" "}
-                  {health ? `${health.total_reports} ` : ""}NOAA storm reports
+                <p className="hidden text-[11px] text-slate-500 xl:block">
+                  Source-grounded over {health ? `${health.total_reports} ` : ""}NOAA reports
                 </p>
               </div>
             </button>
 
             {route !== "/metrics" && (
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs font-medium">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <div className="inline-flex shrink-0 rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs font-medium">
                   <button
                     type="button"
                     onClick={() => handleEngineSwitch("adk")}
                     disabled={health?.adk_available === false}
-                    className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 transition ${
+                    className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 transition ${
                       engine === "adk"
                         ? "bg-white text-indigo-700 shadow-sm"
                         : "text-slate-600 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
@@ -367,7 +366,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => handleEngineSwitch("planner")}
-                    className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 transition ${
+                    className={`inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 transition ${
                       engine === "planner"
                         ? "bg-white text-slate-900 shadow-sm"
                         : "text-slate-600 hover:text-slate-900"
@@ -380,14 +379,14 @@ export default function App() {
                 </div>
 
                 {providers.length > 0 && activeProviderEntry && (
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex min-w-0 items-center gap-1.5">
                     <select
                       aria-label="LLM Provider"
                       value={activeProviderEntry.id}
                       onChange={(e) =>
                         handleProviderChange(e.target.value as LlmProviderId)
                       }
-                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100"
+                      className="max-w-[135px] truncate rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100"
                     >
                       {providers.map((p) => (
                         <option key={p.id} value={p.id}>
@@ -400,7 +399,7 @@ export default function App() {
                       aria-label="LLM Model"
                       value={selectedModel || activeProviderEntry.default_model}
                       onChange={(e) => setSelectedModel(e.target.value)}
-                      className="max-w-[230px] truncate rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100"
+                      className="max-w-[185px] truncate rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100"
                     >
                       {activeProviderEntry.models.map((m) => (
                         <option key={m.id} value={m.id}>
@@ -414,24 +413,28 @@ export default function App() {
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-xs">
+          <div className="flex shrink-0 items-center gap-1.5 text-xs">
             {health && (
               <>
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-medium text-emerald-800">
+                <span
+                  className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-medium text-emerald-800"
+                  title={`${health.extracted_reports} of ${health.total_reports} reports extracted`}
+                >
                   <ShieldCheck className="h-3.5 w-3.5" />
-                  {health.extracted_reports} / {health.total_reports} extracted
+                  {health.extracted_reports}/{health.total_reports}
                 </span>
                 <button
                   type="button"
                   onClick={() => navigate(route === "/metrics" ? "/" : "/metrics")}
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-medium transition ${
+                  className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 font-medium transition ${
                     route === "/metrics"
                       ? "border-blue-500 bg-blue-50 text-blue-800"
                       : "border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50"
                   }`}
+                  title={route === "/metrics" ? "Back to Underwriter View" : "Pipeline Metrics"}
                 >
                   <Activity className="h-3.5 w-3.5" />
-                  {route === "/metrics" ? "Underwriter View" : "Pipeline Metrics"}
+                  {route === "/metrics" ? "Workspace" : "Metrics"}
                 </button>
               </>
             )}
@@ -439,11 +442,11 @@ export default function App() {
               href={APP_STORE_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-full bg-slate-900 px-3 py-1 font-medium text-white shadow-sm transition hover:bg-slate-800"
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-slate-900 px-2.5 py-1 font-medium text-white shadow-sm transition hover:bg-slate-800"
               title="Download Storm Desk on the Apple App Store"
             >
               <Smartphone className="h-3.5 w-3.5" />
-              Get iOS App
+              iOS App
             </a>
           </div>
         </div>
