@@ -9,9 +9,12 @@ import {
   RotateCcw,
   Search,
   ShieldCheck,
+  Smartphone,
   Table as TableIcon,
   Zap,
 } from "lucide-react";
+
+const APP_STORE_URL = "https://apps.apple.com/us/app/storm-desk/id6849604162";
 import { AnswerCard } from "./components/AnswerCard";
 import { ChatTurn, ChatWorkspace } from "./components/ChatWorkspace";
 import { MetricsPage } from "./components/MetricsPage";
@@ -411,26 +414,38 @@ export default function App() {
             )}
           </div>
 
-          {health && (
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-medium text-emerald-800">
-                <ShieldCheck className="h-3.5 w-3.5" />
-                {health.extracted_reports} / {health.total_reports} extracted
-              </span>
-              <button
-                type="button"
-                onClick={() => navigate(route === "/metrics" ? "/" : "/metrics")}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-medium transition ${
-                  route === "/metrics"
-                    ? "border-blue-500 bg-blue-50 text-blue-800"
-                    : "border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50"
-                }`}
-              >
-                <Activity className="h-3.5 w-3.5" />
-                {route === "/metrics" ? "Underwriter View" : "Pipeline Metrics"}
-              </button>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {health && (
+              <>
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-medium text-emerald-800">
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  {health.extracted_reports} / {health.total_reports} extracted
+                </span>
+                <button
+                  type="button"
+                  onClick={() => navigate(route === "/metrics" ? "/" : "/metrics")}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-medium transition ${
+                    route === "/metrics"
+                      ? "border-blue-500 bg-blue-50 text-blue-800"
+                      : "border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50"
+                  }`}
+                >
+                  <Activity className="h-3.5 w-3.5" />
+                  {route === "/metrics" ? "Underwriter View" : "Pipeline Metrics"}
+                </button>
+              </>
+            )}
+            <a
+              href={APP_STORE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-full bg-slate-900 px-3 py-1 font-medium text-white shadow-sm transition hover:bg-slate-800"
+              title="Download Storm Desk on the Apple App Store"
+            >
+              <Smartphone className="h-3.5 w-3.5" />
+              Get iOS App
+            </a>
+          </div>
         </div>
       </header>
 
