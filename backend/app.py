@@ -43,7 +43,7 @@ from backend.db import (
 from backend.qa import answer_question
 from backend.qa.adk_agent import StormDeskADKService
 from backend.qa.direct_agent import answer_question_direct
-from backend.slack import notify_single_query_result
+from backend.slack import notify_billing_alert, notify_single_query_result
 
 load_dotenv()
 
@@ -178,6 +178,49 @@ def _trigger_cloud_run_extract_job(object_id: str) -> dict[str, Any]:
         "job": job_name,
         "execution": data.get("metadata", {}).get("name") or data.get("name") or "started",
     }
+
+
+def _parse_budget_pubsub_event(body: dict[str, Any]) -> dict[str, Any]:
+    """Decode the JSON payload inside a GCP Billing Budget Pub/Sub push message."""
+    message = body.get("message") if isinstance(body.get("message"), dict) else {}
+    raw_data = message.get("data")
+    if isinstance(raw_data, str) and raw_data.strip():
+        try:
+            decoded = json.loads(base64.b64decode(raw_data).decode("utf-8"))
+            if isinstance(decoded, dict):
+                return decoded
+        except Exception:
+            pass
+    return body if isinstance(body, dict) else {}
+
+
+def _disable_gcp_project_billing(project_id: str) -> dict[str, Any]:
+    """Unlink billing from `project_id` via Cloud Billing REST API using Metadata token."""
+    token_resp = httpx.get(
+        "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
+        headers={"Metadata-Flavor": "Google"},
+        timeout=5.0,
+    )
+    token_resp.raise_for_status()
+    access_token = token_resp.json()["access_token"]
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Content-Type": "application/json",
+    }
+    billing_url = f"https://cloudbilling.googleapis.com/v1/projects/{project_id}/billingInfo"
+    info_resp = httpx.get(billing_url, headers=headers, timeout=10.0)
+    info_resp.raise_for_status()
+    if not info_resp.json().get("billingEnabled", True):
+        return {"billing_enabled": False, "already_disabled": True}
+
+    disable_resp = httpx.put(
+        billing_url,
+        headers=headers,
+        json={"billingAccountName": ""},
+        timeout=10.0,
+    )
+    disable_resp.raise_for_status()
+    return {"billing_enabled": False, "already_disabled": False}
 
 
 class _AskRateLimiter:
@@ -357,6 +400,86 @@ def create_app(
         return JSONResponse(
             status_code=202,
             content={"status": "triggered", "bucket": bucket_id, "object": object_id, **job_info},
+        )
+
+    @app.post("/internal/billing-killswitch")
+    async def billing_killswitch(request: Request, background_tasks: BackgroundTasks) -> JSONResponse:
+        """Pub/Sub push handler for GCP Budget alerts: unlinks billing if actual spend >= budget."""
+        _verify_internal_auth(request)
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JSON payload: {exc}") from exc
+
+        budget_data = _parse_budget_pubsub_event(body)
+        project_id = os.getenv("GCP_PROJECT_ID", "").strip()
+        if not project_id:
+            raise HTTPException(status_code=503, detail="GCP_PROJECT_ID is not configured.")
+
+        try:
+            cost_amount = float(budget_data.get("costAmount", 0.0))
+            budget_amount = float(budget_data.get("budgetAmount", 0.0))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid budget amounts: {exc}") from exc
+
+        currency = str(budget_data.get("currencyCode") or "USD")
+        budget_name = str(budget_data.get("budgetDisplayName") or "Storm Desk Monthly Budget")
+
+        if budget_amount <= 0 or cost_amount < budget_amount:
+            logger.info(
+                "[BILLING] Spend %.2f %s below budget %.2f %s — no action taken.",
+                cost_amount,
+                currency,
+                budget_amount,
+                currency,
+            )
+            if budget_amount > 0 and cost_amount >= budget_amount * 0.5:
+                background_tasks.add_task(
+                    notify_billing_alert,
+                    project_id=project_id,
+                    cost_amount=cost_amount,
+                    budget_amount=budget_amount,
+                    currency=currency,
+                    action="warning_only",
+                    budget_name=budget_name,
+                )
+            return JSONResponse(
+                status_code=200,
+                content={
+                    "status": "ok",
+                    "action": "none",
+                    "cost_amount": cost_amount,
+                    "budget_amount": budget_amount,
+                },
+            )
+
+        logger.warning(
+            "[BILLING][KILLSWITCH] Spend %.2f %s >= budget %.2f %s — disabling billing on %s!",
+            cost_amount,
+            currency,
+            budget_amount,
+            currency,
+            project_id,
+        )
+        result = _disable_gcp_project_billing(project_id)
+        action = "already_disabled" if result.get("already_disabled") else "billing_disabled"
+        background_tasks.add_task(
+            notify_billing_alert,
+            project_id=project_id,
+            cost_amount=cost_amount,
+            budget_amount=budget_amount,
+            currency=currency,
+            action=action,
+            budget_name=budget_name,
+        )
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": action,
+                "project_id": project_id,
+                "cost_amount": cost_amount,
+                "budget_amount": budget_amount,
+            },
         )
 
     @app.get("/api/models")

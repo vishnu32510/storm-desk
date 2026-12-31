@@ -261,3 +261,64 @@ def test_single_query_api_schedules_slack_notification(tmp_path: Path) -> None:
         args, _ = mock_slack.call_args
         assert args[0] == "Show tornado reports"
         assert args[1]["answer"] == fake_answer["answer"]
+
+
+def test_billing_killswitch_threshold_and_auth(tmp_path: Path, monkeypatch) -> None:
+    import base64
+
+    raw_dir = tmp_path / "raw"
+    out_dir = tmp_path / "out"
+    raw_dir.mkdir()
+    out_dir.mkdir()
+    (raw_dir / "seed.csv").write_text(
+        "id,state,county,date,time,lat,lon,text\n"
+        'SD-9001,Texas,Travis,2025-05-01,14:00,30.26,-97.74,"A tornado touched down."\n',
+        encoding="utf-8",
+    )
+    (out_dir / "records.jsonl").write_text(
+        _make_record("SD-9001", "A tornado touched down.", "Tornado", "tornado") + "\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("INTERNAL_SYNC_TOKEN", "test-billing-token")
+    monkeypatch.setenv("GCP_PROJECT_ID", "storm-desk-261218")
+    app = create_app(csv_path=raw_dir, jsonl_path=out_dir, db_path=tmp_path / "db.sqlite")
+
+    def _envelope(cost: float, budget: float) -> dict:
+        raw = json.dumps({
+            "budgetDisplayName": "Storm Desk $1 Monthly Alert",
+            "costAmount": cost,
+            "budgetAmount": budget,
+            "currencyCode": "USD",
+        }).encode("utf-8")
+        return {"message": {"data": base64.b64encode(raw).decode("ascii")}}
+
+    with (
+        patch("backend.app._disable_gcp_project_billing", return_value={"billing_enabled": False, "already_disabled": False}) as mock_disable,
+        patch("backend.app.notify_billing_alert"),
+        TestClient(app) as client,
+    ):
+        # 1. Unauthorized rejected
+        r_unauth = client.post("/internal/billing-killswitch", json=_envelope(1.5, 1.0))
+        assert r_unauth.status_code == 401
+        mock_disable.assert_not_called()
+
+        # 2. Below threshold (50%) -> does NOT disable billing
+        r_below = client.post(
+            "/internal/billing-killswitch",
+            headers={"X-Internal-Sync-Token": "test-billing-token"},
+            json=_envelope(0.50, 1.00),
+        )
+        assert r_below.status_code == 200
+        assert r_below.json()["action"] == "none"
+        mock_disable.assert_not_called()
+
+        # 3. At/above threshold ($1.02 >= $1.00) -> unlinks billing!
+        r_over = client.post(
+            "/internal/billing-killswitch",
+            headers={"X-Internal-Sync-Token": "test-billing-token"},
+            json=_envelope(1.02, 1.00),
+        )
+        assert r_over.status_code == 200
+        assert r_over.json()["status"] == "billing_disabled"
+        mock_disable.assert_called_once_with("storm-desk-261218")

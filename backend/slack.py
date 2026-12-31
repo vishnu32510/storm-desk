@@ -134,3 +134,24 @@ def notify_single_query_result(
         lines.append(f"<{base_url}|Open Storm Desk>")
 
     return send_slack_message("\n".join(lines), webhook_url=webhook_url)
+
+
+def notify_billing_alert(
+    *,
+    project_id: str,
+    cost_amount: float,
+    budget_amount: float,
+    currency: str,
+    action: str,
+    budget_name: str = "Storm Desk Monthly Budget",
+    webhook_url: str | None = None,
+) -> bool:
+    """Send a GCP billing budget / kill-switch notification to Slack."""
+    icon = ":rotating_light:" if action == "billing_disabled" else ":warning:"
+    lines = [
+        f"{icon} *Storm Desk GCP Billing Alert — {budget_name}*",
+        f"• *Project:* `{project_id}`",
+        f"• *Actual Spend:* `{cost_amount:.2f} {currency}` / *Budget:* `{budget_amount:.2f} {currency}`",
+        f"• *Action Taken:* `{action}`",
+    ]
+    return send_slack_message("\n".join(lines), webhook_url=webhook_url)
