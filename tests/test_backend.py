@@ -673,3 +673,47 @@ def test_directory_of_multiple_csvs_auto_ingested(tmp_path: Path) -> None:
     db_path = tmp_path / "multi.db"
     stats = init_db(src_dir, jsonl_path, db_path)
     assert stats["total_reports"] == 2
+
+
+def test_ask_rate_limiter_enforces_per_minute_and_daily_caps(
+    monkeypatch: pytest.MonkeyPatch,
+    test_db: tuple[Path, Path],
+) -> None:
+    """POST /api/ask returns HTTP 429 when per-IP/minute or daily global cap is exceeded."""
+    jsonl_path, db_path = test_db
+    monkeypatch.setenv("ASK_RATE_LIMIT_IN_TESTS", "1")
+    monkeypatch.setenv("ASK_RATE_LIMIT_PER_MIN", "2")
+    monkeypatch.setenv("ASK_DAILY_GLOBAL_LIMIT", "3")
+
+    app = create_app(csv_path=REAL_CSV, jsonl_path=jsonl_path, db_path=db_path)
+    with TestClient(app) as client:
+        # 2 requests from IP A pass, 3rd hits per-minute cap
+        for _ in range(2):
+            r = client.post(
+                "/api/ask",
+                json={"question": "What will the weather be in Texas tomorrow?", "engine": "planner"},
+                headers={"X-Forwarded-For": "1.2.3.4"},
+            )
+            assert r.status_code == 200
+        r3 = client.post(
+            "/api/ask",
+            json={"question": "What will the weather be in Texas tomorrow?", "engine": "planner"},
+            headers={"X-Forwarded-For": "1.2.3.4"},
+        )
+        assert r3.status_code == 429
+        assert "Retry-After" in r3.headers
+
+        # 1 request from IP B passes (total daily = 3), next hits daily global cap
+        r_b1 = client.post(
+            "/api/ask",
+            json={"question": "What will the weather be in Texas tomorrow?", "engine": "planner"},
+            headers={"X-Forwarded-For": "5.6.7.8"},
+        )
+        assert r_b1.status_code == 200
+        r_b2 = client.post(
+            "/api/ask",
+            json={"question": "What will the weather be in Texas tomorrow?", "engine": "planner"},
+            headers={"X-Forwarded-For": "5.6.7.8"},
+        )
+        assert r_b2.status_code == 429
+        assert "Daily query limit" in r_b2.json()["detail"]

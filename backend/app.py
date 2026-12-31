@@ -12,11 +12,14 @@ Serves:
 from __future__ import annotations
 
 import base64
+from collections import deque
+from datetime import datetime, timezone
 import hmac
 import json
 import logging
 import os
 import threading
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
@@ -177,6 +180,66 @@ def _trigger_cloud_run_extract_job(object_id: str) -> dict[str, Any]:
     }
 
 
+class _AskRateLimiter:
+    """Lightweight in-memory per-IP/minute and daily global rate limiter for `/api/ask`."""
+
+    def __init__(self, per_min: int | None = None, daily_global: int | None = None) -> None:
+        self.per_min = (
+            int(os.getenv("ASK_RATE_LIMIT_PER_MIN", "15")) if per_min is None else per_min
+        )
+        self.daily_global = (
+            int(os.getenv("ASK_DAILY_GLOBAL_LIMIT", "1000"))
+            if daily_global is None
+            else daily_global
+        )
+        self._lock = threading.Lock()
+        self._ip_hits: dict[str, deque[float]] = {}
+        self._day_key: str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        self._day_count: int = 0
+
+    def check(self, client_ip: str) -> None:
+        if os.getenv("PYTEST_CURRENT_TEST") and os.getenv("ASK_RATE_LIMIT_IN_TESTS") != "1":
+            return
+        now = time.monotonic()
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        with self._lock:
+            if today != self._day_key:
+                self._day_key = today
+                self._day_count = 0
+            if self.daily_global > 0 and self._day_count >= self.daily_global:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Daily query limit reached. Please try again tomorrow.",
+                    headers={"Retry-After": "3600"},
+                )
+            if self.per_min > 0:
+                if len(self._ip_hits) > 1000:
+                    cutoff = now - 60.0
+                    self._ip_hits = {
+                        ip: dq for ip, dq in self._ip_hits.items() if dq and dq[-1] > cutoff
+                    }
+                dq = self._ip_hits.setdefault(client_ip, deque())
+                cutoff = now - 60.0
+                while dq and dq[0] <= cutoff:
+                    dq.popleft()
+                if len(dq) >= self.per_min:
+                    retry_after = max(1, int(60.0 - (now - dq[0])))
+                    raise HTTPException(
+                        status_code=429,
+                        detail=f"Too many requests ({self.per_min}/min limit). Please wait {retry_after}s.",
+                        headers={"Retry-After": str(retry_after)},
+                    )
+                dq.append(now)
+            self._day_count += 1
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("X-Forwarded-For", "").strip()
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
 def create_app(
     csv_path: Path = CSV_PATH,
     jsonl_path: Path = JSONL_PATH,
@@ -201,6 +264,7 @@ def create_app(
         app.state.jsonl_path = jsonl_path
         app.state.metrics_path = resolved_metrics
         app.state.sync_lock = threading.Lock()
+        app.state.rate_limiter = _AskRateLimiter()
         app.state.adk_service = StormDeskADKService()
         yield
 
@@ -308,7 +372,12 @@ def create_app(
             conn.close()
 
     @app.post("/api/ask")
-    async def ask(payload: AskRequest, background_tasks: BackgroundTasks) -> dict[str, Any]:
+    async def ask(
+        payload: AskRequest,
+        request: Request,
+        background_tasks: BackgroundTasks,
+    ) -> dict[str, Any]:
+        app.state.rate_limiter.check(_client_ip(request))
         # Both engines share the exact same read-only SQLite + FTS5 tools:
         # - engine="adk"     -> Google ADK agent with multi-turn session memory
         # - engine="planner" -> Native direct HTTP tool-calling loop (no ADK, no memory)
