@@ -365,6 +365,15 @@ def resolve_csv_files(csv_path: Path) -> list[Path]:
     return [csv_path]
 
 
+def resolve_jsonl_files(jsonl_path: Path | None) -> list[Path]:
+    """Resolve either a single `.jsonl` file or all `*.jsonl` shards inside a directory."""
+    if jsonl_path is None or not jsonl_path.exists():
+        return []
+    if jsonl_path.is_dir():
+        return sorted(p for p in jsonl_path.glob("*.jsonl") if p.is_file())
+    return [jsonl_path]
+
+
 def load_reports_csv(csv_path: Path) -> dict[str, dict[str, str]]:
     """Load one CSV file or all `*.csv` files in a directory keyed by report id."""
     reports: dict[str, dict[str, str]] = {}

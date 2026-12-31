@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from extraction.schema import StormRecord
-from extraction.validator import resolve_csv_files
+from extraction.validator import resolve_csv_files, resolve_jsonl_files
 
 EF_TO_NUM: dict[str, int] = {
     "EF0": 0,
@@ -165,29 +165,38 @@ def _file_sig(path: Path | None) -> str:
     return f"{st.st_size}:{int(st.st_mtime_ns)}"
 
 
-def _source_fingerprint(csv_files: list[Path], jsonl_path: Path, metrics_path: Path | None = None) -> str:
-    csv_sig = ",".join(f"{p.name}={_file_sig(p)}" for p in csv_files)
+def _files_sig(paths: list[Path]) -> str:
+    if not paths:
+        return "missing"
+    return ",".join(f"{p.name}={_file_sig(p)}" for p in paths)
+
+
+def _source_fingerprint(
+    csv_files: list[Path],
+    jsonl_files: list[Path],
+    metrics_files: list[Path],
+) -> str:
     return (
-        f"csv=[{csv_sig}]|"
-        f"jsonl={_file_sig(jsonl_path)}|"
-        f"metrics={_file_sig(metrics_path)}"
+        f"csv=[{_files_sig(csv_files)}]|"
+        f"jsonl=[{_files_sig(jsonl_files)}]|"
+        f"metrics=[{_files_sig(metrics_files)}]"
     )
 
 
 def _load_records_jsonl(jsonl_path: Path) -> dict[str, StormRecord]:
+    """Load validated records from one `.jsonl` file or all `*.jsonl` shards in a directory."""
     records: dict[str, StormRecord] = {}
-    if not jsonl_path.exists():
-        return records
-    with jsonl_path.open("r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rec = StormRecord.model_validate_json(line)
-                records[rec.id] = rec
-            except Exception:
-                continue
+    for shard in resolve_jsonl_files(jsonl_path):
+        with shard.open("r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = StormRecord.model_validate_json(line)
+                    records[rec.id] = rec
+                except Exception:
+                    continue
     return records
 
 
@@ -392,12 +401,14 @@ def init_db(
 ) -> dict[str, Any]:
     """Build or incrementally sync SQLite + FTS5 from CSV file(s), records JSONL, and metrics JSONL."""
     csv_files = resolve_csv_files(csv_path)
+    jsonl_files = resolve_jsonl_files(jsonl_path)
 
     resolved_metrics = (
         metrics_path if metrics_path is not None else jsonl_path.parent / "extraction_runs.jsonl"
     )
-    fingerprint = _source_fingerprint(csv_files, jsonl_path, resolved_metrics)
-    metrics_sig = _file_sig(resolved_metrics)
+    metrics_files = resolve_jsonl_files(resolved_metrics)
+    fingerprint = _source_fingerprint(csv_files, jsonl_files, metrics_files)
+    metrics_sig = _files_sig(metrics_files)
     conn = get_connection(db_path)
     try:
         if not force_rebuild and _has_incremental_schema(conn):
@@ -484,96 +495,98 @@ def init_db(
 
 
 def _ingest_metrics_jsonl(conn: sqlite3.Connection, metrics_path: Path) -> None:
-    """Load append-only extraction_runs.jsonl entries into SQLite for fast SQL & API queries."""
-    if not metrics_path.exists():
+    """Load extraction telemetry from one `.jsonl` file or all `*.jsonl` shards in a directory."""
+    files = resolve_jsonl_files(metrics_path)
+    if not files:
         return
-    with metrics_path.open("r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                entry = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            kind = entry.get("type")
-            if kind == "run_summary":
-                usage = entry.get("total_tokens") or {}
-                failed_ids = entry.get("failed_ids") or []
-                conn.execute(
-                    """
-                    INSERT INTO extraction_runs (
-                        run_id, provider, model, prompt_sha256,
-                        processed_reports, total_valid_in_jsonl,
-                        failed_count, failed_ids_json, failed_errors_json,
-                        total_retries, total_duration_s, avg_batch_duration_s,
-                        avg_seconds_per_report, rows_per_sec,
-                        prompt_tokens, completion_tokens, thoughts_tokens, total_tokens,
-                        completed_at_utc
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        str(entry.get("run_id") or ""),
-                        str(entry.get("provider") or ""),
-                        str(entry.get("model") or ""),
-                        entry.get("prompt_sha256"),
-                        int(entry.get("processed_reports") or 0),
-                        int(entry.get("total_valid_in_jsonl") or 0),
-                        len(failed_ids),
-                        json.dumps(failed_ids),
-                        json.dumps(entry.get("failed_errors") or {}),
-                        int(entry.get("total_retries") or 0),
-                        float(entry.get("total_duration_s") or 0.0),
-                        float(entry.get("avg_batch_duration_s") or 0.0),
-                        float(entry.get("avg_seconds_per_report") or 0.0),
-                        float(entry.get("rows_per_sec") or 0.0),
-                        int(usage.get("prompt_tokens") or 0),
-                        int(usage.get("completion_tokens") or 0),
-                        int(usage.get("thoughts_tokens") or 0),
-                        int(usage.get("total_tokens") or 0),
-                        str(entry.get("completed_at_utc") or ""),
-                    ),
-                )
-            elif kind == "batch":
-                usage = entry.get("usage") or {}
-                conn.execute(
-                    """
-                    INSERT INTO extraction_batches (
-                        run_id, batch_index, total_batches, provider, model,
-                        prompt_sha256, response_id, report_ids_json, batch_size,
-                        llm_duration_s, total_batch_duration_s, rows_per_sec,
-                        retry_count, retry_details_json, valid_count,
-                        failed_ids_json, warning_count, batch_error,
-                        prompt_tokens, completion_tokens, thoughts_tokens, total_tokens,
-                        completed_at_utc
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        str(entry.get("run_id") or ""),
-                        int(entry.get("batch_index") or 0),
-                        int(entry.get("total_batches") or 0),
-                        str(entry.get("provider") or ""),
-                        str(entry.get("model") or ""),
-                        entry.get("prompt_sha256"),
-                        entry.get("response_id"),
-                        json.dumps(entry.get("report_ids") or []),
-                        int(entry.get("batch_size") or 0),
-                        float(entry.get("llm_duration_s") or 0.0),
-                        float(entry.get("total_batch_duration_s") or 0.0),
-                        float(entry.get("rows_per_sec") or 0.0),
-                        int(entry.get("retry_count") or 0),
-                        json.dumps(entry.get("retry_details") or []),
-                        int(entry.get("valid_count") or 0),
-                        json.dumps(entry.get("failed_ids") or []),
-                        int(entry.get("warning_count") or 0),
-                        entry.get("batch_error"),
-                        int(usage.get("prompt_tokens") or 0),
-                        int(usage.get("completion_tokens") or 0),
-                        int(usage.get("thoughts_tokens") or 0),
-                        int(usage.get("total_tokens") or 0),
-                        str(entry.get("completed_at_utc") or ""),
-                    ),
-                )
+    for shard in files:
+        with shard.open("r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                kind = entry.get("type")
+                if kind == "run_summary":
+                    usage = entry.get("total_tokens") or {}
+                    failed_ids = entry.get("failed_ids") or []
+                    conn.execute(
+                        """
+                        INSERT INTO extraction_runs (
+                            run_id, provider, model, prompt_sha256,
+                            processed_reports, total_valid_in_jsonl,
+                            failed_count, failed_ids_json, failed_errors_json,
+                            total_retries, total_duration_s, avg_batch_duration_s,
+                            avg_seconds_per_report, rows_per_sec,
+                            prompt_tokens, completion_tokens, thoughts_tokens, total_tokens,
+                            completed_at_utc
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            str(entry.get("run_id") or ""),
+                            str(entry.get("provider") or ""),
+                            str(entry.get("model") or ""),
+                            entry.get("prompt_sha256"),
+                            int(entry.get("processed_reports") or 0),
+                            int(entry.get("total_valid_in_jsonl") or 0),
+                            len(failed_ids),
+                            json.dumps(failed_ids),
+                            json.dumps(entry.get("failed_errors") or {}),
+                            int(entry.get("total_retries") or 0),
+                            float(entry.get("total_duration_s") or 0.0),
+                            float(entry.get("avg_batch_duration_s") or 0.0),
+                            float(entry.get("avg_seconds_per_report") or 0.0),
+                            float(entry.get("rows_per_sec") or 0.0),
+                            int(usage.get("prompt_tokens") or 0),
+                            int(usage.get("completion_tokens") or 0),
+                            int(usage.get("thoughts_tokens") or 0),
+                            int(usage.get("total_tokens") or 0),
+                            str(entry.get("completed_at_utc") or ""),
+                        ),
+                    )
+                elif kind == "batch":
+                    usage = entry.get("usage") or {}
+                    conn.execute(
+                        """
+                        INSERT INTO extraction_batches (
+                            run_id, batch_index, total_batches, provider, model,
+                            prompt_sha256, response_id, report_ids_json, batch_size,
+                            llm_duration_s, total_batch_duration_s, rows_per_sec,
+                            retry_count, retry_details_json, valid_count,
+                            failed_ids_json, warning_count, batch_error,
+                            prompt_tokens, completion_tokens, thoughts_tokens, total_tokens,
+                            completed_at_utc
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            str(entry.get("run_id") or ""),
+                            int(entry.get("batch_index") or 0),
+                            int(entry.get("total_batches") or 0),
+                            str(entry.get("provider") or ""),
+                            str(entry.get("model") or ""),
+                            entry.get("prompt_sha256"),
+                            entry.get("response_id"),
+                            json.dumps(entry.get("report_ids") or []),
+                            int(entry.get("batch_size") or 0),
+                            float(entry.get("llm_duration_s") or 0.0),
+                            float(entry.get("total_batch_duration_s") or 0.0),
+                            float(entry.get("rows_per_sec") or 0.0),
+                            int(entry.get("retry_count") or 0),
+                            json.dumps(entry.get("retry_details") or []),
+                            int(entry.get("valid_count") or 0),
+                            json.dumps(entry.get("failed_ids") or []),
+                            int(entry.get("warning_count") or 0),
+                            entry.get("batch_error"),
+                            int(usage.get("prompt_tokens") or 0),
+                            int(usage.get("completion_tokens") or 0),
+                            int(usage.get("thoughts_tokens") or 0),
+                            int(usage.get("total_tokens") or 0),
+                            str(entry.get("completed_at_utc") or ""),
+                        ),
+                    )
 
 
 def get_extraction_metrics(conn: sqlite3.Connection) -> dict[str, Any]:
